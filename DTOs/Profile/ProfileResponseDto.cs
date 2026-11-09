@@ -1,0 +1,53 @@
+namespace Hotel_Management_System_Backend_dotNet.DTOs.Profile
+{
+    public sealed class ProfileResponseDto
+    {
+        public string Id { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string? PreferredName { get; set; }
+        public string Email { get; set; } = string.Empty;
+        public bool EmailVerified { get; set; }
+        public string? PhoneNumber { get; set; }
+        public bool PhoneVerified { get; set; }
+        public string? NationalId { get; set; }
+        public string? PassportNumber { get; set; }
+        public string? DateOfBirth { get; set; }
+        public string? Address { get; set; }
+        public string? City { get; set; }
+        public string? Country { get; set; }
+        public string? PostalCode { get; set; }
+        public string? About { get; set; }
+        public string? ProfileImageUrl { get; set; }
+        public string? MemberSince { get; set; }
+
+        public bool TwoFactorEnabled { get; set; }
+        public bool HasPassword { get; set; } = true;
+        public string? LastPasswordChange { get; set; }
+        public string? LastLoginAt { get; set; }
+
+        public string? PreferredRoomType { get; set; }
+        public string? PreferredBedType { get; set; }
+        public string? PreferredFloor { get; set; }
+        public string? SmokingPreference { get; set; }
+        public string? AccessibilityNeeds { get; set; }
+
+        public string LoyaltyTier { get; set; } = "Guest";
+        public int LoyaltyPoints { get; set; }
+
+        public NotificationPreferencesDto NotificationPreferences { get; set; } = new();
+        public ConnectedAccountsDto ConnectedAccounts { get; set; } = new();
+
+        public List<object> Bookings { get; set; } = [];
+        public List<object> Activities { get; set; } = [];
+        public int ReviewCount { get; set; }
+        public int AccountCount { get; set; } = 1;
+    }
+
+    public sealed class NotificationPreferencesDto
+    {
+        public bool BookingUpdates { get; set; } = true;
+        public bool PromotionalOffers { get; set; }
+        public bool ReviewReminders { get; set; } = true;
+        public bool SecurityAlerts { get; set; } = true;
+    }
+}

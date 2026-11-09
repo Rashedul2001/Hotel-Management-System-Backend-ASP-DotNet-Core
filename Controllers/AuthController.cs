@@ -1,4 +1,5 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
+using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Auth;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
@@ -9,15 +10,21 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace Hotel_Management_System_Backend_dotNet.Controllers
 {
     [Route("api/auth")]
     [ApiController]
-    public class AuthController(UserManager<ApplicationUser> userManager, SignInManager<ApplicationUser> signInManager, IConfiguration configuration) : ControllerBase
+    public class AuthController(
+        UserManager<ApplicationUser> userManager,
+        SignInManager<ApplicationUser> signInManager,
+        ApplicationDbContext dbContext,
+        IConfiguration configuration) : ControllerBase
     {
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly SignInManager<ApplicationUser> _signInManager = signInManager;
+        private readonly ApplicationDbContext _dbContext = dbContext;
         private readonly IConfiguration _configuration = configuration;
 
 
@@ -119,6 +126,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 });
             }
 
+            await UpdateLastLoginAsync(user.Id);
+
             return Ok(new
             {
                 message = "Registration successful.",
@@ -176,6 +185,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             if (result.Succeeded)
             {
+                await UpdateLastLoginAsync(user.Id);
+
                 return Ok(new
                 {
                     message = "Login successful."
@@ -323,6 +334,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     isPersistent: rememberMe
                 );
 
+                await UpdateLastLoginAsync(user.Id);
+
                 return RedirectToFrontend();
             }
 
@@ -420,6 +433,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     isPersistent: rememberMe
                 );
 
+                await UpdateLastLoginAsync(user.Id);
+
                 return RedirectToFrontend();
             }
 
@@ -513,6 +528,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 isPersistent: rememberMe
             );
 
+            await UpdateLastLoginAsync(user.Id);
+
             return RedirectToFrontend();
         }
 
@@ -551,6 +568,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var logins =
                 await _userManager.GetLoginsAsync(user);
 
+            var hasPassword =
+                await _userManager.HasPasswordAsync(user);
+
             return Ok(new
             {
                 id = user.Id,
@@ -558,6 +578,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 email = user.Email,
                 profilePictureUrl =
                     user.ProfilePictureUrl,
+                hasPassword,
                 roles,
                 providers =
                     logins
@@ -580,6 +601,85 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             return Ok(new
             {
                 message = "Logout successful."
+            });
+        }
+
+
+        // ---------------------------------------------------------
+        // CHANGE OR SET PASSWORD
+        //
+        // If the user registered or logged in via an external provider
+        // and does not have a local password yet, we use AddPasswordAsync
+        // (no current password needed for the first change).
+        // Otherwise, we verify the current password with ChangePasswordAsync.
+        // ---------------------------------------------------------
+        [Authorize]
+        [HttpPost("change-password")]
+        public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequestDto request)
+        {
+            if (request is null || string.IsNullOrWhiteSpace(request.NewPassword))
+            {
+                return BadRequest(new
+                {
+                    message = "New password is required."
+                });
+            }
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return Unauthorized();
+            }
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user is null)
+            {
+                return Unauthorized();
+            }
+
+            var hasPassword = await _userManager.HasPasswordAsync(user);
+            IdentityResult result;
+
+            if (!hasPassword)
+            {
+                // Social login user creating their first password
+                result = await _userManager.AddPasswordAsync(user, request.NewPassword);
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(request.CurrentPassword))
+                {
+                    return BadRequest(new
+                    {
+                        message = "Current password is required."
+                    });
+                }
+
+                result = await _userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
+            }
+
+            if (!result.Succeeded)
+            {
+                return BadRequest(new
+                {
+                    message = hasPassword ? "Failed to change password." : "Failed to create password.",
+                    errors = result.Errors.Select(e => e.Description)
+                });
+            }
+
+            // Update LastPasswordChange in UserProfile
+            var profile = await _dbContext.UserProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id);
+            if (profile is not null)
+            {
+                profile.LastPasswordChange = DateTime.UtcNow;
+                profile.UpdatedAt = DateTime.UtcNow;
+                await _dbContext.SaveChangesAsync();
+            }
+
+            return Ok(new
+            {
+                message = hasPassword ? "Password changed successfully." : "Password created successfully.",
+                hasPassword = true
             });
         }
 
@@ -679,6 +779,35 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 ?? "http://localhost:3000";
 
             return baseUrl.TrimEnd('/');
+        }
+
+        private async Task UpdateLastLoginAsync(string userId)
+        {
+            try
+            {
+                var profile = await _dbContext.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId);
+                if (profile is null)
+                {
+                    profile = new UserProfile
+                    {
+                        UserId = userId,
+                        LastLoginAt = DateTime.UtcNow,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    _dbContext.UserProfiles.Add(profile);
+                }
+                else
+                {
+                    profile.LastLoginAt = DateTime.UtcNow;
+                    profile.UpdatedAt = DateTime.UtcNow;
+                }
+                await _dbContext.SaveChangesAsync();
+            }
+            catch
+            {
+                // Never fail user authentication if profile audit timestamp update encounters an issue
+            }
         }
     }
 }
