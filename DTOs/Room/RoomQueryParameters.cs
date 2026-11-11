@@ -8,12 +8,18 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Room
 		private const int DefaultPageSize = 10;
 		private const int MaxPageSize = 100;
 		private int _pageSize = DefaultPageSize;
-		public int PageNumber { get; set; } = 1;
+		private int _pageNumber = 1;
+
+		public int PageNumber
+		{
+			get => _pageNumber;
+			set => _pageNumber = Math.Max(1, value);
+		}
 
 		public int PageSize
 		{
 			get => _pageSize;
-			set => _pageSize = Math.Clamp(value, 10, MaxPageSize);
+			set => _pageSize = Math.Clamp(value, 1, MaxPageSize);
 		}
 
 		private string? _checkInDate;
