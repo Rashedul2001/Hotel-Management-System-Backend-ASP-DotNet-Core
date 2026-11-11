@@ -37,10 +37,22 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Profile
         public NotificationPreferencesDto NotificationPreferences { get; set; } = new();
         public ConnectedAccountsDto ConnectedAccounts { get; set; } = new();
 
-        public List<object> Bookings { get; set; } = [];
+        public List<GuestBookingProfileDto> Bookings { get; set; } = [];
         public List<object> Activities { get; set; } = [];
         public int ReviewCount { get; set; }
         public int AccountCount { get; set; } = 1;
+    }
+
+    public sealed class GuestBookingProfileDto
+    {
+        public string Id { get; set; } = string.Empty;
+        public string HotelName { get; set; } = "Velora Hotels & Suites";
+        public string RoomName { get; set; } = string.Empty;
+        public string CheckIn { get; set; } = string.Empty;
+        public string CheckOut { get; set; } = string.Empty;
+        public string Status { get; set; } = string.Empty;
+        public int Amount { get; set; }
+        public string Currency { get; set; } = "৳";
     }
 
     public sealed class NotificationPreferencesDto

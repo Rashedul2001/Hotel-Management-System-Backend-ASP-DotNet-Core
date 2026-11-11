@@ -5,18 +5,25 @@ using Hotel_Management_System_Backend_dotNet.Data.MockData;
 using Hotel_Management_System_Backend_dotNet.Data.Seeds;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Services.Background;
 using Hotel_Management_System_Backend_dotNet.Services.Implementations;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Facebook;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Identity;
+using Hotel_Management_System_Backend_dotNet.Common.Converters;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(new DateOnlyJsonConverter());
+        options.JsonSerializerOptions.Converters.Add(new NullableDateOnlyJsonConverter());
+    });
 builder.Services.AddOpenApi();
 
 var connectionString = builder.Configuration.GetConnectionString("PostgreSql");
@@ -28,6 +35,13 @@ builder.Services.Configure<CloudinarySettings>(
 );
 
 builder.Services.AddScoped<ICloudinaryService, CloudinaryService>();
+
+builder.Services.Configure<SSLCommerzSettings>(
+    builder.Configuration.GetSection("SSLCommerz")
+);
+
+builder.Services.AddHttpClient<ISSLCommerzService, SSLCommerzService>();
+builder.Services.AddHostedService<BookingExpirationWorker>();
 
 // ---------------------------------------------------------
 // ASP.NET CORE IDENTITY

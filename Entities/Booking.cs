@@ -1,29 +1,49 @@
-﻿namespace Hotel_Management_System_Backend_dotNet.Entities
+namespace Hotel_Management_System_Backend_dotNet.Entities
 {
     public enum BookingStatus
     {
-        PendingPayment, // Locked while the user is typing credit card details
+        PendingPayment, // Locked while user completes payment (15 minutes)
         Confirmed,      // Payment successful
-        Cancelled,      // Cancelled by user or admin
+        Cancelled,      // Cancelled by user or expired
         Completed       // Stay is over
     }
 
     public class Booking 
     {
-        public Guid Id { get; set; }
+        public Guid Id { get; set; } = Guid.NewGuid();
         public Guid RoomId { get; set; }
         public Room? Room { get; set; }
 
         public string UserId { get; set; } = string.Empty; // From IdentityUser
+        public ApplicationUser? User { get; set; }
 
         public DateOnly CheckInDate { get; set; }  
         public DateOnly CheckOutDate { get; set; } 
 
-        public BookingStatus Status { get; set; }
+        public int GuestsCount { get; set; } = 1;
+        public int TotalPrice { get; set; }
 
-        // The exact time the temporary lock expires if payment isn't completed
+        public BookingStatus Status { get; set; } = BookingStatus.PendingPayment;
+
+        // The exact time the temporary lock expires if payment isn't completed (15 mins)
         public DateTime? PaymentExpiresAt { get; set; } 
 
-        public decimal TotalPrice { get; set; }
+        // Guest details (booked for self or other person)
+        public bool IsBookingForSomeoneElse { get; set; }
+        public string GuestName { get; set; } = string.Empty;
+        public string GuestEmail { get; set; } = string.Empty;
+        public string GuestPhone { get; set; } = string.Empty;
+        public string? SpecialRequests { get; set; }
+        public string? ArrivalTime { get; set; }
+
+        // Payment details (SSLCommerz)
+        public string? PaymentMethod { get; set; }
+        public string? TransactionId { get; set; }
+        public string? BankTransactionId { get; set; }
+        public string? PaymentSessionKey { get; set; }
+        public DateTime? PaidAt { get; set; }
+
+        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     }
 }

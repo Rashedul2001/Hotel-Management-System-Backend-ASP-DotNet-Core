@@ -12,6 +12,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<Amenity> Amenities { get; set; }
         public DbSet<Review> Reviews { get; set; }
         public DbSet<UserProfile> UserProfiles { get; set; }
+        public DbSet<Booking> Bookings { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -20,6 +21,25 @@ namespace Hotel_Management_System_Backend_dotNet.Data
             builder.Entity<Room>()
                 .HasIndex(r => r.RoomNumber)
                 .IsUnique();
+
+            builder.Entity<Booking>(entity =>
+            {
+                entity.HasKey(b => b.Id);
+
+                entity.HasOne(b => b.Room)
+                    .WithMany(r => r.Bookings)
+                    .HasForeignKey(b => b.RoomId)
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                entity.HasOne(b => b.User)
+                    .WithMany()
+                    .HasForeignKey(b => b.UserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                entity.HasIndex(b => b.RoomId);
+                entity.HasIndex(b => b.UserId);
+                entity.HasIndex(b => b.TransactionId);
+            });
 
             builder.Entity<UserProfile>(entity =>
             {

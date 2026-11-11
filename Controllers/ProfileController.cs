@@ -57,7 +57,28 @@ public class ProfileController(
         var logins = await _userManager.GetLoginsAsync(user);
         var hasPassword = await _userManager.HasPasswordAsync(user);
 
-        var response = MapToProfileResponse(user, profile, logins, hasPassword);
+        var recentBookings = await _dbContext.Bookings
+            .AsNoTracking()
+            .Include(b => b.Room)
+            .Where(b => b.UserId == user.Id)
+            .OrderByDescending(b => b.CreatedAt)
+            .Take(5)
+            .Select(b => new GuestBookingProfileDto
+            {
+                Id = b.Id.ToString(),
+                HotelName = "Velora Hotels & Suites",
+                RoomName = b.Room != null ? b.Room.Name : "Room",
+                CheckIn = b.CheckInDate.ToString("yyyy-MM-dd"),
+                CheckOut = b.CheckOutDate.ToString("yyyy-MM-dd"),
+                Status = b.Status == BookingStatus.Confirmed ? "Confirmed" :
+                         b.Status == BookingStatus.Completed ? "Completed" :
+                         b.Status == BookingStatus.Cancelled ? "Cancelled" : "Pending",
+                Amount = b.TotalPrice ,
+                Currency = "৳"
+            })
+            .ToListAsync();
+
+        var response = MapToProfileResponse(user, profile, logins, hasPassword, recentBookings);
         return Ok(response);
     }
 
@@ -421,7 +442,8 @@ public class ProfileController(
         ApplicationUser user,
         UserProfile profile,
         IList<UserLoginInfo> logins,
-        bool hasPassword)
+        bool hasPassword,
+        List<GuestBookingProfileDto>? bookings = null)
     {
         var connected = MapConnectedAccounts(logins);
         var accountCount = logins.Count + (hasPassword ? 1 : 0);
@@ -459,7 +481,7 @@ public class ProfileController(
             LoyaltyPoints = profile.LoyaltyPoints,
             ConnectedAccounts = connected,
             NotificationPreferences = new NotificationPreferencesDto(),
-            Bookings = [],
+            Bookings = bookings ?? [],
             Activities = [],
             ReviewCount = 0,
             AccountCount = accountCount

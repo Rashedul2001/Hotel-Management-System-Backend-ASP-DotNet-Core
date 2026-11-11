@@ -1,4 +1,4 @@
-﻿namespace Hotel_Management_System_Backend_dotNet.Entities
+namespace Hotel_Management_System_Backend_dotNet.Entities
 {
     public class Room
     {
@@ -8,8 +8,7 @@
         public string Category { get; set; }
         public int Floor { get; set; }
         public string Status { get; set; }
-        public bool IsAvailable { get; set; }
-        public decimal Price { get; set; }
+        public int Price { get; set; }
         public int Capacity { get; set; }
         public int BedCount { get; set; }
         public string BedType { get; set; }

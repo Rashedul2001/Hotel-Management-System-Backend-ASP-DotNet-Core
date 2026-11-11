@@ -1,0 +1,57 @@
+namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
+{
+    public class CreateBookingRequestDto
+    {
+        public Guid RoomId { get; set; }
+        public DateOnly CheckInDate { get; set; }
+        public DateOnly CheckOutDate { get; set; }
+        public int GuestsCount { get; set; } = 1;
+
+        public bool BookingForSomeoneElse { get; set; }
+        public string? GuestFirstName { get; set; }
+        public string? GuestLastName { get; set; }
+        public string? GuestEmail { get; set; }
+        public string? GuestPhone { get; set; }
+
+        public string? SpecialRequests { get; set; }
+        public string? ArrivalTime { get; set; }
+    }
+
+    public class BookingResponseDto
+    {
+        public Guid Id { get; set; }
+        public string ConfirmationNumber { get; set; } = string.Empty;
+        public Guid RoomId { get; set; }
+        public string RoomName { get; set; } = string.Empty;
+        public string RoomCategory { get; set; } = string.Empty;
+        public string? RoomImage { get; set; }
+        public DateOnly CheckInDate { get; set; }
+        public DateOnly CheckOutDate { get; set; }
+        public int Nights { get; set; }
+        public int GuestsCount { get; set; }
+        public int TotalPrice { get; set; }
+        public string Status { get; set; } = string.Empty;
+        public DateTime? PaymentExpiresAt { get; set; }
+
+        public bool IsBookingForSomeoneElse { get; set; }
+        public string GuestName { get; set; } = string.Empty;
+        public string GuestEmail { get; set; } = string.Empty;
+        public string GuestPhone { get; set; } = string.Empty;
+        public string? SpecialRequests { get; set; }
+        public string? ArrivalTime { get; set; }
+
+        public string? PaymentMethod { get; set; }
+        public string? TransactionId { get; set; }
+        public DateTime? PaidAt { get; set; }
+        public DateTime CreatedAt { get; set; }
+    }
+
+    public class BookingInitiateResponseDto
+    {
+        public Guid BookingId { get; set; }
+        public string ConfirmationNumber { get; set; } = string.Empty;
+        public int TotalPrice { get; set; }
+        public DateTime? PaymentExpiresAt { get; set; }
+        public string GatewayPageUrl { get; set; } = string.Empty;
+    }
+}

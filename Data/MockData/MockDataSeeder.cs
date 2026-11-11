@@ -1,4 +1,4 @@
-﻿using Bogus;
+using Bogus;
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -14,7 +14,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 
 			var currentRoomCount = await context.Rooms.CountAsync();
 			var roomIdCounter = await context.Rooms.MaxAsync(r => (int?)r.RoomNumber) ?? 0;
-			roomIdCounter++;
+			roomIdCounter = Math.Max(roomIdCounter, 100) + 1; // Ensure we start from the next available RoomNumber
 			if (currentRoomCount >= 50)
 			{
 				return;
@@ -34,8 +34,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 				.RuleFor(r => r.Category, f => f.PickRandom(roomCategory))
 				.RuleFor(r => r.Floor, f => f.Random.Int(1, 15))
 				.RuleFor(r => r.Status, f => f.PickRandom(statuses))
-				.RuleFor(r => r.IsAvailable, f => f.Random.Bool())
-				.RuleFor(r => r.Price, f => Math.Round(f.Random.Decimal(50, 1000), 2))
+				.RuleFor(r => r.Price, f => f.Random.Int(1000, 50000))
 				.RuleFor(r => r.Capacity, f => f.Random.Int(1, 6))
 				.RuleFor(r => r.BedCount, f => f.Random.Int(1, 3))
 				.RuleFor(r => r.BedType, f => f.PickRandom(bedTypes))
