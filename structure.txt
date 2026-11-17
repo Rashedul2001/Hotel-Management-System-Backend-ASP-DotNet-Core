@@ -1,0 +1,97 @@
+.
+├── AI-Instructions
+│   └── Global AI Instruction.md
+├── appsettings.Development.json
+├── appsettings.Example.json
+├── appsettings.json
+├── Common
+│   ├── Constants
+│   │   ├── Roles.cs
+│   │   ├── RoomCategories.cs
+│   │   └── Statuses.cs
+│   └── Converters
+│       └── DateOnlyJsonConverter.cs
+├── Controllers
+│   ├── AmenitiesController.cs
+│   ├── AuthController.cs
+│   ├── BookingsController.cs
+│   ├── PaymentsController.cs
+│   ├── ProfileController.cs
+│   └── RoomsController.cs
+├── Data
+│   ├── ApplicationDbContext.cs
+│   ├── Configurations
+│   │   └── CloudinarySettings.cs
+│   ├── MockData
+│   │   └── MockDataSeeder.cs
+│   └── Seeds
+│       ├── RoleSeeder.cs
+│       └── SuperAdminSeeder.cs
+├── DTOs
+│   ├── Auth
+│   │   ├── ChangePasswordRequestDto.cs
+│   │   ├── LoginRequestDto.cs
+│   │   └── RegisterRequestDto.cs
+│   ├── Booking
+│   │   └── BookingDtos.cs
+│   ├── Profile
+│   │   ├── ConnectedAccountsDto.cs
+│   │   ├── ProfileResponseDto.cs
+│   │   └── UpdateProfileRequestDto.cs
+│   └── Room
+│       ├── CreateOrUpdateAmenityDto.cs
+│       ├── CreateOrupdateRoomDto.cs
+│       ├── RoomDto.cs
+│       └── RoomQueryParameters.cs
+├── Entities
+│   ├── Amenity.cs
+│   ├── ApplicationUser.cs
+│   ├── Booking.cs
+│   ├── Review.cs
+│   ├── Room.cs
+│   ├── RoomImage.cs
+│   └── UserProfile.cs
+├── Hotel Management System Backend dotNet.csproj
+├── Hotel Management System Backend dotNet.http
+├── Hotel Management System Backend dotNet.slnx
+├── Migrations
+│   ├── 20260930140758_AddNewMigrationToRemoveWarnings.cs
+│   ├── 20260930140758_AddNewMigrationToRemoveWarnings.Designer.cs
+│   ├── 20261019232154_AddRoomRelatedTables.cs
+│   ├── 20261019232154_AddRoomRelatedTables.Designer.cs
+│   ├── 20261102152238_TypeToCategory.cs
+│   ├── 20261102152238_TypeToCategory.Designer.cs
+│   ├── 20261102191705_change.cs
+│   ├── 20261102191705_change.Designer.cs
+│   ├── 20261104134534_Janina.cs
+│   ├── 20261104134534_Janina.Designer.cs
+│   ├── 20261109133649_AddUserProfileTable.cs
+│   ├── 20261109133649_AddUserProfileTable.Designer.cs
+│   ├── 20261109184534_ExpandBookingWithGuestAndPaymentDetails.cs
+│   ├── 20261109184534_ExpandBookingWithGuestAndPaymentDetails.Designer.cs
+│   ├── 20261110045721_Bookings.cs
+│   ├── 20261110045721_Bookings.Designer.cs
+│   ├── 20261110140156_RemoveIsAvailableFromRoom.cs
+│   ├── 20261110140156_RemoveIsAvailableFromRoom.Designer.cs
+│   ├── 20261111083603_testafterDateSearch.cs
+│   ├── 20261111083603_testafterDateSearch.Designer.cs
+│   └── ApplicationDbContextModelSnapshot.cs
+├── Notes.md
+├── Program.cs
+├── Properties
+│   └── launchSettings.json
+├── Readme.md
+├── SampleProjectTree.txt
+├── Services
+│   ├── Background
+│   │   └── BookingExpirationWorker.cs
+│   ├── Implementations
+│   │   ├── CloudinaryService.cs
+│   │   └── SSLCommerzService.cs
+│   └── Interfaces
+│       ├── ICloudinaryService.cs
+│       └── ISSLCommerzService.cs
+├── structure.txt
+└── Todo.md
+
+22 directories, 73 files
