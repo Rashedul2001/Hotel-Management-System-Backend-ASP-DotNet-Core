@@ -568,7 +568,7 @@ using (var scope = app.Services.CreateScope())
 
     if (app.Environment.IsDevelopment())
     {
-        await MockDataSeeder.SeedAllAsync(context, userManager);
+        await MockDataSeeder.SeedAllAsync(context, userManager, roleManager);
     }
 }
 

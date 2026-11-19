@@ -7,7 +7,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 {
 	public static class MockDataSeeder
 	{
-		public static async Task SeedAllAsync(ApplicationDbContext context, UserManager<ApplicationUser>? userManager = null)
+		public static async Task SeedAllAsync(ApplicationDbContext context, UserManager<ApplicationUser>? userManager = null, RoleManager<IdentityRole>? roleManager = null)
 		{
 			// 1. Seed Amenities (at least 6, we seed 10)
 			var amenities = await SeedAmenitiesAsync(context);
@@ -38,6 +38,12 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 
 			// 10. Seed Notifications if none exist
 			await SeedNotificationsAsync(context, userManager);
+
+			// 11. Seed Departments, Designations & Staff Members if none exist
+			await SeedStaffAndDepartmentsAsync(context, userManager);
+
+			// 12. Seed Roles and Role Permissions if none exist
+			await SeedRolePermissionsAsync(context, roleManager);
 		}
 
 		public static async Task SeedRoomsAsync(ApplicationDbContext context)
@@ -768,6 +774,512 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 			};
 
 			await context.Notifications.AddRangeAsync(sampleNotifications);
+			await context.SaveChangesAsync();
+		}
+
+		private static async Task SeedStaffAndDepartmentsAsync(ApplicationDbContext context, UserManager<ApplicationUser>? userManager)
+		{
+			if (await context.Departments.AnyAsync())
+			{
+				return;
+			}
+
+			// 1. Departments
+			var departments = new List<Department>
+			{
+				new()
+				{
+					Name = "Front Desk",
+					Code = "FD",
+					Description = "Guest reception, check-in/out, concierge, and room allocations.",
+					HeadOfDepartment = "Eleanor Vance",
+					Email = "frontdesk@velora.com",
+					Phone = "+880 1711-000101",
+					Location = "Ground Floor, Lobby West",
+					Budget = 850000m,
+					IsActive = true
+				},
+				new()
+				{
+					Name = "Housekeeping",
+					Code = "HK",
+					Description = "Guest room turnover, deep cleaning, laundry, and linen inventory.",
+					HeadOfDepartment = "Martha Stewart",
+					Email = "housekeeping@velora.com",
+					Phone = "+880 1711-000102",
+					Location = "Ground Floor Service Wing",
+					Budget = 1200000m,
+					IsActive = true
+				},
+				new()
+				{
+					Name = "Maintenance & Engineering",
+					Code = "MNT",
+					Description = "HVAC, plumbing, electrical, and physical facility repairs.",
+					HeadOfDepartment = "Tariqul Islam",
+					Email = "maintenance@velora.com",
+					Phone = "+880 1711-000103",
+					Location = "Basement B1 Technical Suite",
+					Budget = 950000m,
+					IsActive = true
+				},
+				new()
+				{
+					Name = "Food & Beverage",
+					Code = "FB",
+					Description = "The Velora Bistro, room service dining, and artisanal cafe.",
+					HeadOfDepartment = "Anton Rossi",
+					Email = "dining@velora.com",
+					Phone = "+880 1711-000104",
+					Location = "Level 1 Restaurant & Kitchen",
+					Budget = 1500000m,
+					IsActive = true
+				},
+				new()
+				{
+					Name = "Finance & Accounting",
+					Code = "FIN",
+					Description = "Hotel financial ledger, cashier auditing, payroll, and invoices.",
+					HeadOfDepartment = "Farhana Yasmin",
+					Email = "finance@velora.com",
+					Phone = "+880 1711-000105",
+					Location = "Level 3 Admin Wing, Suite 302",
+					Budget = 600000m,
+					IsActive = true
+				},
+				new()
+				{
+					Name = "Human Resources",
+					Code = "HR",
+					Description = "Staff recruitment, onboarding, training, and employee relations.",
+					HeadOfDepartment = "Kamal Uddin",
+					Email = "hr@velora.com",
+					Phone = "+880 1711-000106",
+					Location = "Level 3 Admin Wing, Suite 305",
+					Budget = 450000m,
+					IsActive = true
+				},
+				new()
+				{
+					Name = "Administration & IT",
+					Code = "ADM",
+					Description = "PMS systems, network infrastructure, cybersecurity, and hardware.",
+					HeadOfDepartment = "Sabbir Ahmed",
+					Email = "it@velora.com",
+					Phone = "+880 1711-000107",
+					Location = "Level 3 Server Room & IT Office",
+					Budget = 750000m,
+					IsActive = true
+				},
+				new()
+				{
+					Name = "Executive Management",
+					Code = "MGT",
+					Description = "General hotel operations leadership, strategy, and guest satisfaction.",
+					HeadOfDepartment = "MD Rashedul Hasan",
+					Email = "gm@velora.com",
+					Phone = "+880 1711-000108",
+					Location = "Level 4 Penthouse Executive Suite",
+					Budget = 2500000m,
+					IsActive = true
+				}
+			};
+
+			await context.Departments.AddRangeAsync(departments);
+			await context.SaveChangesAsync();
+
+			var deptFd = departments.First(d => d.Code == "FD");
+			var deptHk = departments.First(d => d.Code == "HK");
+			var deptMnt = departments.First(d => d.Code == "MNT");
+			var deptFb = departments.First(d => d.Code == "FB");
+			var deptFin = departments.First(d => d.Code == "FIN");
+			var deptHr = departments.First(d => d.Code == "HR");
+			var deptAdm = departments.First(d => d.Code == "ADM");
+			var deptMgt = departments.First(d => d.Code == "MGT");
+
+			// 2. Designations
+			var designations = new List<Designation>
+			{
+				new() { Title = "Front Desk Manager", DepartmentId = deptFd.Id, Level = "Executive", BaseSalary = 65000m, Description = "Oversees daily check-in operations and guest service." },
+				new() { Title = "Senior Receptionist", DepartmentId = deptFd.Id, Level = "Senior", BaseSalary = 42000m, Description = "Handles arrivals, reservations, and billing." },
+				new() { Title = "Night Auditor", DepartmentId = deptFd.Id, Level = "Mid-Level", BaseSalary = 40000m, Description = "Balances daily accounts and manages overnight desk." },
+				new() { Title = "Executive Housekeeper", DepartmentId = deptHk.Id, Level = "Management", BaseSalary = 58000m, Description = "Manages housekeeping supervisors, linens, and room readiness." },
+				new() { Title = "Floor Supervisor", DepartmentId = deptHk.Id, Level = "Senior", BaseSalary = 38000m, Description = "Inspects cleaned suites and manages floor assignments." },
+				new() { Title = "Room Attendant", DepartmentId = deptHk.Id, Level = "Entry", BaseSalary = 28000m, Description = "Executes room cleaning, turns, and amenity restocking." },
+				new() { Title = "Chief Maintenance Engineer", DepartmentId = deptMnt.Id, Level = "Management", BaseSalary = 70000m, Description = "Maintains all hotel facilities, generators, and HVAC systems." },
+				new() { Title = "HVAC & Electrical Technician", DepartmentId = deptMnt.Id, Level = "Senior", BaseSalary = 45000m, Description = "Servicing air conditioners, power, and lighting." },
+				new() { Title = "Executive Chef", DepartmentId = deptFb.Id, Level = "Management", BaseSalary = 80000m, Description = "Leads culinary team and creates banquet & dining menus." },
+				new() { Title = "F&B Operations Supervisor", DepartmentId = deptFb.Id, Level = "Senior", BaseSalary = 42000m, Description = "Supervises restaurant seating, buffet, and room dining orders." },
+				new() { Title = "Financial Controller", DepartmentId = deptFin.Id, Level = "Executive", BaseSalary = 85000m, Description = "Manages hotel cash flows, vendor disbursements, and P&L." },
+				new() { Title = "Staff Accountant", DepartmentId = deptFin.Id, Level = "Mid-Level", BaseSalary = 48000m, Description = "Daily cashier reconciliation, folios, and banking." },
+				new() { Title = "HR Manager", DepartmentId = deptHr.Id, Level = "Management", BaseSalary = 62000m, Description = "Employee hiring, payroll verification, and disputes." },
+				new() { Title = "IT Systems Specialist", DepartmentId = deptAdm.Id, Level = "Senior", BaseSalary = 58000m, Description = "Maintains PMS software, guest WiFi, and server uptime." },
+				new() { Title = "General Manager", DepartmentId = deptMgt.Id, Level = "Executive", BaseSalary = 140000m, Description = "Directs hotel business strategy and guest experience." }
+			};
+
+			await context.Designations.AddRangeAsync(designations);
+			await context.SaveChangesAsync();
+
+			// 3. Staff Members
+			var adminUser = await context.Users.FirstOrDefaultAsync(u => u.Email == "admin@velora.com" || u.Email == "rashedul.cse@gmail.com");
+
+			var staffMembers = new List<StaffMember>
+			{
+				new()
+				{
+					StaffCode = "STF-1001",
+					FirstName = "Eleanor",
+					LastName = "Vance",
+					Email = "eleanor.vance@velora.com",
+					Phone = "+880 1711-200101",
+					DepartmentId = deptFd.Id,
+					DesignationId = designations.First(d => d.Title == "Front Desk Manager").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "Morning (07:00 - 15:30)",
+					Salary = 65000m,
+					HireDate = DateTime.UtcNow.AddMonths(-18),
+					EmergencyContact = "Arthur Vance (Brother)",
+					EmergencyPhone = "+880 1711-200102",
+					Address = "House 14, Road 5, Block B, Savar, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1002",
+					FirstName = "Liam",
+					LastName = "Chowdhury",
+					Email = "liam.c@velora.com",
+					Phone = "+880 1822-300102",
+					DepartmentId = deptFd.Id,
+					DesignationId = designations.First(d => d.Title == "Senior Receptionist").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "Evening (15:00 - 23:30)",
+					Salary = 42000m,
+					HireDate = DateTime.UtcNow.AddMonths(-10),
+					EmergencyContact = "Nasrin Chowdhury (Spouse)",
+					EmergencyPhone = "+880 1822-300103",
+					Address = "Flat 4A, Bank Colony, Savar, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1003",
+					FirstName = "Tanvir",
+					LastName = "Ahmed",
+					Email = "tanvir.night@velora.com",
+					Phone = "+880 1933-400103",
+					DepartmentId = deptFd.Id,
+					DesignationId = designations.First(d => d.Title == "Night Auditor").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "Night (23:00 - 07:30)",
+					Salary = 40000m,
+					HireDate = DateTime.UtcNow.AddMonths(-6),
+					EmergencyContact = "Rafiq Ahmed (Father)",
+					EmergencyPhone = "+880 1933-400104",
+					Address = "Sobujbag, Near Bus Stand, Savar, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1004",
+					FirstName = "Martha",
+					LastName = "Stewart",
+					Email = "martha.s@velora.com",
+					Phone = "+880 1744-500104",
+					DepartmentId = deptHk.Id,
+					DesignationId = designations.First(d => d.Title == "Executive Housekeeper").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "Morning (07:00 - 15:30)",
+					Salary = 58000m,
+					HireDate = DateTime.UtcNow.AddMonths(-24),
+					EmergencyContact = "George Stewart (Husband)",
+					EmergencyPhone = "+880 1744-500105",
+					Address = "Plot 8, Jahangirnagar University Road, Savar"
+				},
+				new()
+				{
+					StaffCode = "STF-1005",
+					FirstName = "Rina",
+					LastName = "Akter",
+					Email = "rina.akter@velora.com",
+					Phone = "+880 1755-600105",
+					DepartmentId = deptHk.Id,
+					DesignationId = designations.First(d => d.Title == "Floor Supervisor").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "Morning (07:00 - 15:30)",
+					Salary = 38000m,
+					HireDate = DateTime.UtcNow.AddMonths(-14),
+					EmergencyContact = "Kabir Hossain (Brother)",
+					EmergencyPhone = "+880 1755-600106",
+					Address = "Genda, Savar, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1006",
+					FirstName = "Fatema",
+					LastName = "Begum",
+					Email = "fatema.hk@velora.com",
+					Phone = "+880 1666-700106",
+					DepartmentId = deptHk.Id,
+					DesignationId = designations.First(d => d.Title == "Room Attendant").Id,
+					EmploymentType = "Full-time",
+					Status = "On Leave",
+					Shift = "Morning (07:00 - 15:30)",
+					Salary = 28000m,
+					HireDate = DateTime.UtcNow.AddMonths(-8),
+					EmergencyContact = "Abdul Jalil (Father)",
+					EmergencyPhone = "+880 1666-700107",
+					Address = "Thana Road, Savar, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1007",
+					FirstName = "Tariqul",
+					LastName = "Islam",
+					Email = "tariqul.mnt@velora.com",
+					Phone = "+880 1777-800107",
+					DepartmentId = deptMnt.Id,
+					DesignationId = designations.First(d => d.Title == "Chief Maintenance Engineer").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "General (09:00 - 18:00)",
+					Salary = 70000m,
+					HireDate = DateTime.UtcNow.AddMonths(-20),
+					EmergencyContact = "Sabina Islam (Wife)",
+					EmergencyPhone = "+880 1777-800108",
+					Address = "Savar Bazar, Savar, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1008",
+					FirstName = "Zubair",
+					LastName = "Hasan",
+					Email = "zubair.tech@velora.com",
+					Phone = "+880 1888-900108",
+					DepartmentId = deptMnt.Id,
+					DesignationId = designations.First(d => d.Title == "HVAC & Electrical Technician").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "Evening (15:00 - 23:30)",
+					Salary = 45000m,
+					HireDate = DateTime.UtcNow.AddMonths(-11),
+					EmergencyContact = "Hasan Ali (Father)",
+					EmergencyPhone = "+880 1888-900109",
+					Address = "Radio Colony, Savar, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1009",
+					FirstName = "Chef Anton",
+					LastName = "Rossi",
+					Email = "chef.anton@velora.com",
+					Phone = "+880 1799-000109",
+					DepartmentId = deptFb.Id,
+					DesignationId = designations.First(d => d.Title == "Executive Chef").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "General (09:00 - 18:00)",
+					Salary = 80000m,
+					HireDate = DateTime.UtcNow.AddMonths(-16),
+					EmergencyContact = "Elena Rossi (Sister)",
+					EmergencyPhone = "+880 1799-000110",
+					Address = "Apartment 6B, Central Tower, Savar, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1010",
+					FirstName = "Farhana",
+					LastName = "Yasmin",
+					Email = "farhana.fin@velora.com",
+					Phone = "+880 1711-999201",
+					DepartmentId = deptFin.Id,
+					DesignationId = designations.First(d => d.Title == "Financial Controller").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "General (09:00 - 18:00)",
+					Salary = 85000m,
+					HireDate = DateTime.UtcNow.AddMonths(-22),
+					EmergencyContact = "Mahmudur Rahman (Spouse)",
+					EmergencyPhone = "+880 1711-999202",
+					Address = "House 22, Sector 3, Uttara, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1011",
+					FirstName = "Kamal",
+					LastName = "Uddin",
+					Email = "kamal.hr@velora.com",
+					Phone = "+880 1811-888301",
+					DepartmentId = deptHr.Id,
+					DesignationId = designations.First(d => d.Title == "HR Manager").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "General (09:00 - 18:00)",
+					Salary = 62000m,
+					HireDate = DateTime.UtcNow.AddMonths(-15),
+					EmergencyContact = "Shahnaz Kamal (Wife)",
+					EmergencyPhone = "+880 1811-888302",
+					Address = "Mirpur DOHS, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1012",
+					FirstName = "Sabbir",
+					LastName = "Ahmed",
+					Email = "sabbir.it@velora.com",
+					Phone = "+880 1911-777401",
+					DepartmentId = deptAdm.Id,
+					DesignationId = designations.First(d => d.Title == "IT Systems Specialist").Id,
+					EmploymentType = "Full-time",
+					Status = "Probation",
+					Shift = "General (09:00 - 18:00)",
+					Salary = 58000m,
+					HireDate = DateTime.UtcNow.AddMonths(-2),
+					EmergencyContact = "Nazmul Ahmed (Brother)",
+					EmergencyPhone = "+880 1911-777402",
+					Address = "Kallyanpur, Dhaka"
+				},
+				new()
+				{
+					StaffCode = "STF-1013",
+					FirstName = "Rashedul",
+					LastName = "Hasan",
+					Email = "rashedul.cse@gmail.com",
+					Phone = "+880 1700-111222",
+					DepartmentId = deptMgt.Id,
+					DesignationId = designations.First(d => d.Title == "General Manager").Id,
+					EmploymentType = "Full-time",
+					Status = "Active",
+					Shift = "General (09:00 - 18:00)",
+					Salary = 140000m,
+					HireDate = DateTime.UtcNow.AddMonths(-30),
+					UserId = adminUser?.Id,
+					EmergencyContact = "Family Contact",
+					EmergencyPhone = "+880 1700-111333",
+					Address = "Savar, Dhaka, Bangladesh"
+				}
+			};
+
+			await context.StaffMembers.AddRangeAsync(staffMembers);
+
+			// Link admin user to MGT department
+			if (adminUser != null)
+			{
+				adminUser.DepartmentId = deptMgt.Id;
+			}
+
+			await context.SaveChangesAsync();
+		}
+
+		private static async Task SeedRolePermissionsAsync(ApplicationDbContext context, RoleManager<IdentityRole>? roleManager)
+		{
+			// 1. Ensure custom hotel roles exist
+			if (roleManager != null)
+			{
+				string[] additionalRoles = ["FrontDeskManager", "HousekeepingLead", "Accountant"];
+				foreach (var r in additionalRoles)
+				{
+					if (!await roleManager.RoleExistsAsync(r))
+					{
+						await roleManager.CreateAsync(new IdentityRole(r));
+					}
+				}
+			}
+
+			if (await context.RolePermissions.AnyAsync())
+			{
+				return;
+			}
+
+			// 2. Default permissions for Admin
+			var adminPermissions = new List<string>
+			{
+				"dashboard.view", "calendar.view", "notifications.view",
+				"reservations.view", "reservations.create", "reservations.update", "reservations.cancel", "reservations.checkin", "reservations.checkout",
+				"frontdesk.view", "frontdesk.arrivals", "frontdesk.departures", "frontdesk.cashier",
+				"guests.view", "guests.create", "guests.update", "guests.feedback",
+				"rooms.view", "rooms.create", "rooms.update", "rooms.delete", "rooms.assign",
+				"billing.view", "billing.folio", "billing.payment", "billing.refund",
+				"nightaudit.view", "nightaudit.run",
+				"housekeeping.view", "housekeeping.task.create", "housekeeping.task.assign", "housekeeping.task.complete",
+				"maintenance.view", "maintenance.request.create", "maintenance.workorder.manage",
+				"roomservice.view", "roomservice.order.create", "roomservice.order.update",
+				"inventory.view", "inventory.stock.manage", "inventory.purchase.create",
+				"facilities.view", "facilities.service.request",
+				"finance.view", "finance.transaction.create", "finance.transaction.approve", "finance.expense.manage", "finance.report.view",
+				"revenue.view", "revenue.analytics",
+				"reports.view", "reports.custom",
+				"staff.view", "staff.manage",
+				"users.view", "users.create", "users.update", "roles.view", "permissions.assign",
+				"settings.view", "settings.update", "auditlogs.view"
+			};
+
+			var staffPermissions = new List<string>
+			{
+				"dashboard.view", "calendar.view", "notifications.view",
+				"reservations.view", "reservations.create", "reservations.checkin", "reservations.checkout",
+				"frontdesk.view", "frontdesk.arrivals", "frontdesk.departures",
+				"guests.view", "rooms.view",
+				"housekeeping.view", "housekeeping.task.complete",
+				"maintenance.view", "maintenance.request.create",
+				"roomservice.view", "facilities.view"
+			};
+
+			var frontDeskPermissions = new List<string>
+			{
+				"dashboard.view", "calendar.view", "notifications.view",
+				"reservations.view", "reservations.create", "reservations.update", "reservations.cancel", "reservations.checkin", "reservations.checkout",
+				"frontdesk.view", "frontdesk.arrivals", "frontdesk.departures", "frontdesk.cashier",
+				"guests.view", "guests.create", "guests.update",
+				"rooms.view", "rooms.assign",
+				"billing.view", "billing.folio", "billing.payment",
+				"nightaudit.view"
+			};
+
+			var housekeepingPermissions = new List<string>
+			{
+				"dashboard.view", "calendar.view", "notifications.view",
+				"rooms.view",
+				"housekeeping.view", "housekeeping.task.create", "housekeeping.task.assign", "housekeeping.task.complete",
+				"maintenance.request.create"
+			};
+
+			var accountantPermissions = new List<string>
+			{
+				"dashboard.view", "notifications.view",
+				"frontdesk.cashier",
+				"billing.view", "billing.folio", "billing.payment", "billing.refund",
+				"nightaudit.view", "nightaudit.run",
+				"finance.view", "finance.transaction.create", "finance.transaction.approve", "finance.expense.manage", "finance.report.view",
+				"revenue.view", "revenue.analytics",
+				"reports.view", "reports.custom"
+			};
+
+			var rolePermissionsToSeed = new List<RolePermission>();
+
+			void AddPerms(string roleName, List<string> perms)
+			{
+				foreach (var p in perms)
+				{
+					rolePermissionsToSeed.Add(new RolePermission
+					{
+						RoleName = roleName,
+						RoleId = roleName,
+						PermissionKey = p,
+						CreatedAt = DateTime.UtcNow
+					});
+				}
+			}
+
+			AddPerms("Admin", adminPermissions);
+			AddPerms("Staff", staffPermissions);
+			AddPerms("FrontDeskManager", frontDeskPermissions);
+			AddPerms("HousekeepingLead", housekeepingPermissions);
+			AddPerms("Accountant", accountantPermissions);
+
+			await context.RolePermissions.AddRangeAsync(rolePermissionsToSeed);
 			await context.SaveChangesAsync();
 		}
 	}

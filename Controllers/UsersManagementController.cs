@@ -1,0 +1,439 @@
+using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Data;
+using Hotel_Management_System_Backend_dotNet.DTOs.UserManagement;
+using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using System.Security.Claims;
+
+namespace Hotel_Management_System_Backend_dotNet.Controllers
+{
+    [Route("api/users-management")]
+    [ApiController]
+    public class UsersManagementController(
+        UserManager<ApplicationUser> userManager,
+        RoleManager<IdentityRole> roleManager,
+        ApplicationDbContext dbContext) : ControllerBase
+    {
+        private readonly UserManager<ApplicationUser> _userManager = userManager;
+        private readonly RoleManager<IdentityRole> _roleManager = roleManager;
+        private readonly ApplicationDbContext _dbContext = dbContext;
+
+        // GET: api/users-management
+        [HttpGet]
+        public async Task<IActionResult> GetUsers(
+            [FromQuery] string? search,
+            [FromQuery] string? role,
+            [FromQuery] string? departmentId,
+            [FromQuery] int page = 1,
+            [FromQuery] int limit = 50)
+        {
+            var query = _dbContext.Users
+                .Include(u => u.Department)
+                .Include(u => u.Profile)
+                .AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim().ToLower();
+                query = query.Where(u =>
+                    u.FullName.ToLower().Contains(term) ||
+                    (u.Email != null && u.Email.ToLower().Contains(term)) ||
+                    (u.UserName != null && u.UserName.ToLower().Contains(term))
+                );
+            }
+
+            if (!string.IsNullOrWhiteSpace(departmentId))
+            {
+                query = query.Where(u => u.DepartmentId == departmentId);
+            }
+
+            var totalCount = await query.CountAsync();
+
+            var users = await query
+                .OrderBy(u => u.FullName)
+                .Skip((page - 1) * limit)
+                .Take(limit)
+                .ToListAsync();
+
+            var userIds = users.Select(u => u.Id).ToList();
+            var staffMembers = await _dbContext.StaffMembers
+                .Include(s => s.Designation)
+                .Where(s => s.UserId != null && userIds.Contains(s.UserId))
+                .ToListAsync();
+
+            var result = new List<ManagedUserDto>();
+
+            foreach (var user in users)
+            {
+                var roles = (await _userManager.GetRolesAsync(user)).ToList();
+
+                if (!string.IsNullOrWhiteSpace(role) && role.ToLower() != "all")
+                {
+                    if (!roles.Any(r => r.Equals(role, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+                }
+
+                var linkedStaff = staffMembers.FirstOrDefault(s => s.UserId == user.Id);
+                var isLockedOut = user.LockoutEnd.HasValue && user.LockoutEnd > DateTimeOffset.UtcNow;
+
+                result.Add(new ManagedUserDto
+                {
+                    Id = user.Id,
+                    FullName = user.FullName,
+                    Email = user.Email ?? string.Empty,
+                    UserName = user.UserName ?? string.Empty,
+                    PhoneNumber = user.PhoneNumber,
+                    ProfilePictureUrl = user.ProfilePictureUrl,
+                    Roles = roles,
+                    DepartmentId = user.DepartmentId ?? linkedStaff?.DepartmentId,
+                    DepartmentName = user.Department?.Name ?? linkedStaff?.Department?.Name,
+                    DepartmentCode = user.Department?.Code ?? linkedStaff?.Department?.Code,
+                    LinkedStaffId = linkedStaff?.Id,
+                    LinkedStaffCode = linkedStaff?.StaffCode,
+                    DesignationTitle = linkedStaff?.Designation?.Title,
+                    IsActive = !isLockedOut,
+                    LastLoginAt = user.Profile?.LastLoginAt,
+                    CreatedAt = user.CreatedAt
+                });
+            }
+
+            return Ok(new
+            {
+                total = totalCount,
+                page,
+                limit,
+                items = result
+            });
+        }
+
+        // GET: api/users-management/{id}
+        [HttpGet("{id}")]
+        public async Task<IActionResult> GetUserById(string id)
+        {
+            var user = await _dbContext.Users
+                .Include(u => u.Department)
+                .Include(u => u.Profile)
+                .FirstOrDefaultAsync(u => u.Id == id);
+
+            if (user == null)
+            {
+                return NotFound(new { message = $"User with ID '{id}' was not found." });
+            }
+
+            var roles = (await _userManager.GetRolesAsync(user)).ToList();
+            var linkedStaff = await _dbContext.StaffMembers
+                .Include(s => s.Designation)
+                .Include(s => s.Department)
+                .FirstOrDefaultAsync(s => s.UserId == user.Id);
+
+            var isLockedOut = user.LockoutEnd.HasValue && user.LockoutEnd > DateTimeOffset.UtcNow;
+
+            return Ok(new ManagedUserDto
+            {
+                Id = user.Id,
+                FullName = user.FullName,
+                Email = user.Email ?? string.Empty,
+                UserName = user.UserName ?? string.Empty,
+                PhoneNumber = user.PhoneNumber,
+                ProfilePictureUrl = user.ProfilePictureUrl,
+                Roles = roles,
+                DepartmentId = user.DepartmentId ?? linkedStaff?.DepartmentId,
+                DepartmentName = user.Department?.Name ?? linkedStaff?.Department?.Name,
+                DepartmentCode = user.Department?.Code ?? linkedStaff?.Department?.Code,
+                LinkedStaffId = linkedStaff?.Id,
+                LinkedStaffCode = linkedStaff?.StaffCode,
+                DesignationTitle = linkedStaff?.Designation?.Title,
+                IsActive = !isLockedOut,
+                LastLoginAt = user.Profile?.LastLoginAt,
+                CreatedAt = user.CreatedAt
+            });
+        }
+
+        // POST: api/users-management
+        [HttpPost]
+        public async Task<IActionResult> CreateUser([FromBody] CreateManagedUserRequestDto dto)
+        {
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(ModelState);
+            }
+
+            var email = dto.Email.Trim().ToLower();
+            var existing = await _userManager.FindByEmailAsync(email);
+            if (existing != null)
+            {
+                return Conflict(new { message = $"A user with email '{email}' already exists." });
+            }
+
+            var user = new ApplicationUser
+            {
+                UserName = email,
+                Email = email,
+                FullName = dto.FullName.Trim(),
+                PhoneNumber = dto.PhoneNumber?.Trim(),
+                EmailConfirmed = true,
+                DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId,
+                CreatedAt = DateTime.UtcNow
+            };
+
+            if (!dto.IsActive)
+            {
+                user.LockoutEnabled = true;
+                user.LockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
+            }
+
+            var createResult = await _userManager.CreateAsync(user, dto.Password);
+            if (!createResult.Succeeded)
+            {
+                return BadRequest(new { message = "Failed to create user.", errors = createResult.Errors.Select(e => e.Description) });
+            }
+
+            // Assign roles
+            var rolesToAssign = dto.Roles != null && dto.Roles.Count > 0 ? dto.Roles : new List<string> { Roles.Staff };
+            foreach (var r in rolesToAssign.Distinct())
+            {
+                if (await _roleManager.RoleExistsAsync(r))
+                {
+                    await _userManager.AddToRoleAsync(user, r);
+                }
+            }
+
+            // Link to staff member if provided
+            if (!string.IsNullOrWhiteSpace(dto.LinkedStaffId))
+            {
+                var staff = await _dbContext.StaffMembers.FindAsync(dto.LinkedStaffId);
+                if (staff != null)
+                {
+                    staff.UserId = user.Id;
+                    staff.UpdatedAt = DateTime.UtcNow;
+                    await _dbContext.SaveChangesAsync();
+                }
+            }
+
+            return Ok(new { message = "User created successfully.", id = user.Id, email = user.Email });
+        }
+
+        // PUT: api/users-management/{id}
+        [HttpPut("{id}")]
+        public async Task<IActionResult> UpdateUser(string id, [FromBody] UpdateManagedUserRequestDto dto)
+        {
+            if (!ModelState.IsValid)
+            {
+                return BadRequest(ModelState);
+            }
+
+            var user = await _userManager.FindByIdAsync(id);
+            if (user == null)
+            {
+                return NotFound(new { message = $"User with ID '{id}' was not found." });
+            }
+
+            var email = dto.Email.Trim().ToLower();
+            if (!string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase))
+            {
+                var existing = await _userManager.FindByEmailAsync(email);
+                if (existing != null && existing.Id != id)
+                {
+                    return Conflict(new { message = $"Email '{email}' is already in use by another user." });
+                }
+                user.Email = email;
+                user.UserName = email;
+            }
+
+            user.FullName = dto.FullName.Trim();
+            user.PhoneNumber = dto.PhoneNumber?.Trim();
+            user.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId;
+
+            if (dto.IsActive)
+            {
+                user.LockoutEnd = null;
+            }
+            else
+            {
+                user.LockoutEnabled = true;
+                user.LockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
+            }
+
+            var updateResult = await _userManager.UpdateAsync(user);
+            if (!updateResult.Succeeded)
+            {
+                return BadRequest(new { message = "Failed to update user.", errors = updateResult.Errors.Select(e => e.Description) });
+            }
+
+            // Update Staff linkage
+            if (!string.IsNullOrWhiteSpace(dto.LinkedStaffId))
+            {
+                // Unlink old staff members
+                var oldStaff = await _dbContext.StaffMembers.Where(s => s.UserId == id).ToListAsync();
+                foreach (var s in oldStaff)
+                {
+                    s.UserId = null;
+                }
+
+                var targetStaff = await _dbContext.StaffMembers.FindAsync(dto.LinkedStaffId);
+                if (targetStaff != null)
+                {
+                    targetStaff.UserId = id;
+                    targetStaff.UpdatedAt = DateTime.UtcNow;
+                }
+                await _dbContext.SaveChangesAsync();
+            }
+
+            return Ok(new { message = "User updated successfully." });
+        }
+
+        // POST: api/users-management/{id}/roles
+        [HttpPost("{id}/roles")]
+        public async Task<IActionResult> AssignRoles(string id, [FromBody] AssignUserRolesRequestDto dto)
+        {
+            var user = await _userManager.FindByIdAsync(id);
+            if (user == null)
+            {
+                return NotFound(new { message = $"User with ID '{id}' was not found." });
+            }
+
+            var currentRoles = await _userManager.GetRolesAsync(user);
+
+            // Remove from current roles
+            if (currentRoles.Count > 0)
+            {
+                await _userManager.RemoveFromRolesAsync(user, currentRoles);
+            }
+
+            // Add new roles
+            if (dto.Roles != null && dto.Roles.Count > 0)
+            {
+                var validRoles = new List<string>();
+                foreach (var r in dto.Roles.Distinct())
+                {
+                    if (await _roleManager.RoleExistsAsync(r))
+                    {
+                        validRoles.Add(r);
+                    }
+                }
+
+                if (validRoles.Count > 0)
+                {
+                    await _userManager.AddToRolesAsync(user, validRoles);
+                }
+            }
+
+            return Ok(new { message = "Roles assigned successfully.", roles = dto.Roles });
+        }
+
+        // POST: api/users-management/{id}/department
+        [HttpPost("{id}/department")]
+        public async Task<IActionResult> AssignDepartment(string id, [FromBody] AssignUserDepartmentRequestDto dto)
+        {
+            var user = await _userManager.FindByIdAsync(id);
+            if (user == null)
+            {
+                return NotFound(new { message = $"User with ID '{id}' was not found." });
+            }
+
+            user.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId;
+            await _userManager.UpdateAsync(user);
+
+            return Ok(new { message = "Department updated successfully." });
+        }
+
+        // POST: api/users-management/{id}/reset-password
+        [HttpPost("{id}/reset-password")]
+        public async Task<IActionResult> ResetPassword(string id, [FromBody] ResetUserPasswordRequestDto dto)
+        {
+            if (string.IsNullOrWhiteSpace(dto.NewPassword) || dto.NewPassword.Length < 6)
+            {
+                return BadRequest(new { message = "Password must be at least 6 characters long." });
+            }
+
+            var user = await _userManager.FindByIdAsync(id);
+            if (user == null)
+            {
+                return NotFound(new { message = $"User with ID '{id}' was not found." });
+            }
+
+            var token = await _userManager.GeneratePasswordResetTokenAsync(user);
+            var result = await _userManager.ResetPasswordAsync(user, token, dto.NewPassword);
+
+            if (!result.Succeeded)
+            {
+                return BadRequest(new { message = "Failed to reset password.", errors = result.Errors.Select(e => e.Description) });
+            }
+
+            return Ok(new { message = "Password reset successfully." });
+        }
+
+        // PATCH: api/users-management/{id}/status
+        [HttpPatch("{id}/status")]
+        public async Task<IActionResult> ToggleStatus(string id, [FromBody] ToggleUserStatusRequestDto dto)
+        {
+            var user = await _userManager.FindByIdAsync(id);
+            if (user == null)
+            {
+                return NotFound(new { message = $"User with ID '{id}' was not found." });
+            }
+
+            if (dto.IsActive)
+            {
+                user.LockoutEnd = null;
+            }
+            else
+            {
+                user.LockoutEnabled = true;
+                user.LockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
+            }
+
+            await _userManager.UpdateAsync(user);
+
+            return Ok(new { message = dto.IsActive ? "User activated." : "User suspended.", isActive = dto.IsActive });
+        }
+
+        // DELETE: api/users-management/{id}
+        [HttpDelete("{id}")]
+        public async Task<IActionResult> DeleteUser(string id)
+        {
+            var user = await _userManager.FindByIdAsync(id);
+            if (user == null)
+            {
+                return NotFound(new { message = $"User with ID '{id}' was not found." });
+            }
+
+            var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (currentUserId == id)
+            {
+                return BadRequest(new { message = "You cannot delete your own logged-in user account." });
+            }
+
+            var roles = await _userManager.GetRolesAsync(user);
+            if (roles.Contains(Roles.SuperAdmin))
+            {
+                var superAdmins = await _userManager.GetUsersInRoleAsync(Roles.SuperAdmin);
+                if (superAdmins.Count <= 1)
+                {
+                    return BadRequest(new { message = "Cannot delete the sole SuperAdmin account." });
+                }
+            }
+
+            // Unlink any staff record
+            var linkedStaff = await _dbContext.StaffMembers.Where(s => s.UserId == id).ToListAsync();
+            foreach (var s in linkedStaff)
+            {
+                s.UserId = null;
+            }
+            await _dbContext.SaveChangesAsync();
+
+            var result = await _userManager.DeleteAsync(user);
+            if (!result.Succeeded)
+            {
+                return BadRequest(new { message = "Failed to delete user.", errors = result.Errors.Select(e => e.Description) });
+            }
+
+            return Ok(new { message = $"User '{user.FullName}' deleted successfully." });
+        }
+    }
+}

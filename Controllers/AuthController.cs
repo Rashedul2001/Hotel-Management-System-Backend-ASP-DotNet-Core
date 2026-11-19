@@ -571,6 +571,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var hasPassword =
                 await _userManager.HasPasswordAsync(user);
 
+            var permissions = await _dbContext.RolePermissions
+                .Where(rp => roles.Contains(rp.RoleName))
+                .Select(rp => rp.PermissionKey)
+                .Distinct()
+                .ToListAsync();
+
+            var departmentName = await _dbContext.Departments
+                .Where(d => d.Id == user.DepartmentId)
+                .Select(d => d.Name)
+                .FirstOrDefaultAsync();
+
             return Ok(new
             {
                 id = user.Id,
@@ -580,6 +591,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     user.ProfilePictureUrl,
                 hasPassword,
                 roles,
+                departmentId = user.DepartmentId,
+                department = departmentName,
+                permissions,
                 providers =
                     logins
                         .Select(login => login.LoginProvider)

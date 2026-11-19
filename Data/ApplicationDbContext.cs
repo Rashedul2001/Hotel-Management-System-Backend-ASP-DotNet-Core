@@ -19,10 +19,63 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<GalleryImage> GalleryImages { get; set; }
         public DbSet<ContactMessage> ContactMessages { get; set; }
         public DbSet<Notification> Notifications { get; set; }
+        public DbSet<Department> Departments { get; set; }
+        public DbSet<Designation> Designations { get; set; }
+        public DbSet<StaffMember> StaffMembers { get; set; }
+        public DbSet<RolePermission> RolePermissions { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
             base.OnModelCreating(builder);
+
+            builder.Entity<Department>(entity =>
+            {
+                entity.HasKey(d => d.Id);
+                entity.HasIndex(d => d.Code).IsUnique();
+                entity.HasIndex(d => d.Name);
+            });
+
+            builder.Entity<Designation>(entity =>
+            {
+                entity.HasKey(dg => dg.Id);
+                entity.HasOne(dg => dg.Department)
+                    .WithMany(d => d.Designations)
+                    .HasForeignKey(dg => dg.DepartmentId)
+                    .OnDelete(DeleteBehavior.SetNull);
+            });
+
+            builder.Entity<StaffMember>(entity =>
+            {
+                entity.HasKey(s => s.Id);
+                entity.HasIndex(s => s.StaffCode).IsUnique();
+                entity.HasIndex(s => s.Email);
+                entity.HasOne(s => s.Department)
+                    .WithMany(d => d.StaffMembers)
+                    .HasForeignKey(s => s.DepartmentId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasOne(s => s.Designation)
+                    .WithMany()
+                    .HasForeignKey(s => s.DesignationId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasOne(s => s.User)
+                    .WithMany()
+                    .HasForeignKey(s => s.UserId)
+                    .OnDelete(DeleteBehavior.SetNull);
+            });
+
+            builder.Entity<RolePermission>(entity =>
+            {
+                entity.HasKey(rp => rp.Id);
+                entity.HasIndex(rp => new { rp.RoleName, rp.PermissionKey }).IsUnique();
+            });
+
+            builder.Entity<ApplicationUser>(entity =>
+            {
+                entity.HasOne(u => u.Department)
+                    .WithMany()
+                    .HasForeignKey(u => u.DepartmentId)
+                    .OnDelete(DeleteBehavior.SetNull);
+            });
 
             builder.Entity<RoomType>()
                 .HasIndex(rt => rt.Name)
