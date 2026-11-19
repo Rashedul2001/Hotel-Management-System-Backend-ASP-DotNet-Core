@@ -26,6 +26,18 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 
 			// 6. Seed Offers (linked to room or category with duration) if none exist
 			await SeedOffersAsync(context);
+
+			// 7. Seed Gallery Images if none exist
+			await SeedGalleryImagesAsync(context);
+
+			// 8. Ensure Hotel Address is configured
+			await EnsureHotelAddressAsync(context);
+
+			// 9. Seed Contact Inquiries if none exist
+			await SeedContactMessagesAsync(context);
+
+			// 10. Seed Notifications if none exist
+			await SeedNotificationsAsync(context, userManager);
 		}
 
 		public static async Task SeedRoomsAsync(ApplicationDbContext context)
@@ -475,6 +487,287 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 			};
 
 			await context.Offers.AddRangeAsync(defaultOffers);
+			await context.SaveChangesAsync();
+		}
+
+		private static async Task SeedGalleryImagesAsync(ApplicationDbContext context)
+		{
+			var existingCount = await context.GalleryImages.CountAsync();
+			if (existingCount >= 10)
+			{
+				return;
+			}
+
+			var now = DateTime.UtcNow;
+			var defaultImages = new List<GalleryImage>
+			{
+				new()
+				{
+					Title = "The Presidential Suite",
+					Category = "Rooms",
+					Description = "A spacious retreat designed with refined details, natural textures, and panoramic views.",
+					ImageUrl = "https://images.unsplash.com/photo-1611892440504-42a792e24d32?auto=format&fit=crop&w=1800&q=85",
+					Featured = true,
+					DisplayOrder = 1,
+					CreatedAt = now.AddMinutes(-12)
+				},
+				new()
+				{
+					Title = "Velora Grand Lobby",
+					Category = "Exterior",
+					Description = "An elegant arrival experience surrounded by warm lighting and contemporary architecture.",
+					ImageUrl = "https://images.unsplash.com/photo-1566073771259-6a8506099945?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 2,
+					CreatedAt = now.AddMinutes(-11)
+				},
+				new()
+				{
+					Title = "Deluxe King Room",
+					Category = "Rooms",
+					Description = "Thoughtfully designed accommodation for peaceful nights and relaxed mornings.",
+					ImageUrl = "https://images.unsplash.com/photo-1631049307264-da0ec9d70304?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 3,
+					CreatedAt = now.AddMinutes(-10)
+				},
+				new()
+				{
+					Title = "Signature Dining",
+					Category = "Dining",
+					Description = "Seasonal cuisine and memorable evenings in an intimate dining setting.",
+					ImageUrl = "https://images.unsplash.com/photo-1414235077428-338989a2e8c0?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 4,
+					CreatedAt = now.AddMinutes(-9)
+				},
+				new()
+				{
+					Title = "Infinity Pool",
+					Category = "Wellness",
+					Description = "A tranquil space to unwind while enjoying the atmosphere of Velora.",
+					ImageUrl = "https://images.unsplash.com/photo-1572331165267-854da2b10ccc?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 5,
+					CreatedAt = now.AddMinutes(-8)
+				},
+				new()
+				{
+					Title = "Executive Suite",
+					Category = "Rooms",
+					Description = "A sophisticated suite combining comfort, privacy, and modern luxury.",
+					ImageUrl = "https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 6,
+					CreatedAt = now.AddMinutes(-7)
+				},
+				new()
+				{
+					Title = "Rooftop Evening",
+					Category = "Experiences",
+					Description = "Golden-hour views and unforgettable moments above the city.",
+					ImageUrl = "https://images.unsplash.com/photo-1518509562904-e7ef99cdcc86?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 7,
+					CreatedAt = now.AddMinutes(-6)
+				},
+				new()
+				{
+					Title = "Velora Breakfast",
+					Category = "Dining",
+					Description = "Start the day with fresh ingredients, crafted dishes, and exceptional coffee.",
+					ImageUrl = "https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 8,
+					CreatedAt = now.AddMinutes(-5)
+				},
+				new()
+				{
+					Title = "Spa Sanctuary",
+					Category = "Wellness",
+					Description = "A calm sanctuary dedicated to relaxation and restoration.",
+					ImageUrl = "https://images.unsplash.com/photo-1540555700478-4be289fbecef?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 9,
+					CreatedAt = now.AddMinutes(-4)
+				},
+				new()
+				{
+					Title = "Poolside Retreat",
+					Category = "Experiences",
+					Description = "Slow afternoons, refreshing water, and comfortable spaces made for unwinding.",
+					ImageUrl = "https://images.unsplash.com/photo-1564501049412-61c2a3083791?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 10,
+					CreatedAt = now.AddMinutes(-3)
+				},
+				new()
+				{
+					Title = "Velora Exterior",
+					Category = "Exterior",
+					Description = "Contemporary architecture meets timeless hospitality.",
+					ImageUrl = "https://images.unsplash.com/photo-1601918774946-25832a4be0d6?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 11,
+					CreatedAt = now.AddMinutes(-2)
+				},
+				new()
+				{
+					Title = "Evening Lounge",
+					Category = "Experiences",
+					Description = "An inviting setting for conversations, cocktails, and relaxed evenings.",
+					ImageUrl = "https://images.unsplash.com/photo-1596394516093-501ba68a0ba6?auto=format&fit=crop&w=1400&q=85",
+					Featured = false,
+					DisplayOrder = 12,
+					CreatedAt = now.AddMinutes(-1)
+				}
+			};
+
+			foreach (var item in defaultImages)
+			{
+				if (!await context.GalleryImages.AnyAsync(g => g.Title == item.Title))
+				{
+					context.GalleryImages.Add(item);
+				}
+			}
+
+			await context.SaveChangesAsync();
+		}
+
+		private static async Task EnsureHotelAddressAsync(ApplicationDbContext context)
+		{
+			const string desiredAddress = "Sobujbag, Savar Bus Stand, Savar, Dhaka, Bangladesh";
+			var addressSetting = await context.SystemSettings.FirstOrDefaultAsync(s => s.Key == "Hotel_Address");
+			if (addressSetting is null)
+			{
+				context.SystemSettings.Add(new SystemSetting
+				{
+					Key = "Hotel_Address",
+					Value = desiredAddress,
+					UpdatedAt = DateTime.UtcNow
+				});
+				await context.SaveChangesAsync();
+			}
+			else if (string.IsNullOrWhiteSpace(addressSetting.Value) || addressSetting.Value.Contains("Marine Drive") || addressSetting.Value.Contains("Coastal"))
+			{
+				addressSetting.Value = desiredAddress;
+				addressSetting.UpdatedAt = DateTime.UtcNow;
+				await context.SaveChangesAsync();
+			}
+		}
+
+		private static async Task SeedContactMessagesAsync(ApplicationDbContext context)
+		{
+			if (await context.ContactMessages.AnyAsync())
+			{
+				return;
+			}
+
+			var now = DateTime.UtcNow;
+			var sampleContacts = new List<ContactMessage>
+			{
+				new()
+				{
+					FullName = "Tahmid Rahman",
+					Email = "tahmid@example.com",
+					Phone = "+880 1711-223344",
+					Subject = "Airport Shuttle & Early Check-In Inquiry",
+					Message = "Hello, my flight arrives at Hazrat Shahjalal International at 8:00 AM. Can we arrange an airport pickup to Hotel Velora and early check-in for room 204?",
+					InquiryType = "reservation",
+					Status = ContactStatus.Pending,
+					CreatedAt = now.AddMinutes(-35)
+				},
+				new()
+				{
+					FullName = "Eleanor Vance",
+					Email = "eleanor.vance@example.com",
+					Phone = "+880 1822-334455",
+					Subject = "Private Rooftop Gala Booking",
+					Message = "We are planning an intimate corporate celebration for 25 executives next month. Please share menu options and audio-visual capabilities.",
+					InquiryType = "events",
+					Status = ContactStatus.Replied,
+					ReplyMessage = "Dear Eleanor, thank you for considering Hotel Velora. Our rooftop terrace can comfortably accommodate up to 40 guests. Our banquet coordinator has emailed you our premium tasting menus.",
+					RepliedBy = "Velora Concierge",
+					RepliedAt = now.AddHours(-2),
+					CreatedAt = now.AddHours(-5)
+				}
+			};
+
+			await context.ContactMessages.AddRangeAsync(sampleContacts);
+			await context.SaveChangesAsync();
+		}
+
+		private static async Task SeedNotificationsAsync(ApplicationDbContext context, UserManager<ApplicationUser>? userManager)
+		{
+			if (await context.Notifications.AnyAsync())
+			{
+				return;
+			}
+
+			var now = DateTime.UtcNow;
+			string? guestUserId = null;
+			if (userManager != null)
+			{
+				var rashedul = await userManager.FindByEmailAsync("rashedul@rk.com");
+				guestUserId = rashedul?.Id;
+			}
+
+			var sampleNotifications = new List<Notification>
+			{
+				new()
+				{
+					TargetRole = "Staff",
+					Title = "New Guest Inquiry: Airport Shuttle & Early Check-In",
+					Message = "Tahmid Rahman (tahmid@example.com) submitted a reservation inquiry.",
+					Type = "contact",
+					Link = "/pms/contact-messages",
+					IsRead = false,
+					CreatedAt = now.AddMinutes(-35)
+				},
+				new()
+				{
+					TargetRole = "Staff",
+					Title = "New Booking Confirmed",
+					Message = "Room 304 booked by Sarah Jenkins for 3 nights. Paid via SSLCommerz.",
+					Type = "booking",
+					Link = "/pms/reservations",
+					IsRead = false,
+					CreatedAt = now.AddHours(-1)
+				},
+				new()
+				{
+					TargetRole = "Staff",
+					Title = "AC Maintenance Scheduled",
+					Message = "Scheduled inspection for 4th Floor suites this Friday at 10:00 AM.",
+					Type = "warning",
+					Link = "/pms/housekeeping",
+					IsRead = true,
+					CreatedAt = now.AddHours(-4)
+				},
+				new()
+				{
+					TargetRole = "Staff",
+					Title = "System Health Check Passed",
+					Message = "Database backup and Cloudinary media synchronization completed with 0 errors.",
+					Type = "system",
+					Link = "/pms/settings",
+					IsRead = true,
+					CreatedAt = now.AddHours(-12)
+				},
+				new()
+				{
+					UserId = guestUserId,
+					TargetRole = "Guest",
+					Title = "Welcome to Hotel Velora",
+					Message = "Thank you for choosing Hotel Velora. Browse our curated room suites and exclusive offers for your stay in Savar, Dhaka.",
+					Type = "system",
+					Link = "/rooms",
+					IsRead = false,
+					CreatedAt = now.AddHours(-16)
+				}
+			};
+
+			await context.Notifications.AddRangeAsync(sampleNotifications);
 			await context.SaveChangesAsync();
 		}
 	}

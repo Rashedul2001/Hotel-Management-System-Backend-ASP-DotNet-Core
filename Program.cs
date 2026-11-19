@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Data.Configuration;
+using Hotel_Management_System_Backend_dotNet.Data.Configurations;
 using Hotel_Management_System_Backend_dotNet.Data.MockData;
 using Hotel_Management_System_Backend_dotNet.Data.Seeds;
 using Hotel_Management_System_Backend_dotNet.Entities;
@@ -36,6 +37,11 @@ builder.Services.Configure<CloudinarySettings>(
 
 builder.Services.AddScoped<ICloudinaryService, CloudinaryService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
+
+builder.Services.Configure<SmtpSettings>(
+    builder.Configuration.GetSection("SmtpSettings")
+);
+builder.Services.AddScoped<IEmailService, EmailService>();
 
 builder.Services.Configure<SSLCommerzSettings>(
     builder.Configuration.GetSection("SSLCommerz")

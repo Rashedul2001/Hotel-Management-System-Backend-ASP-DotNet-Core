@@ -112,6 +112,24 @@ public sealed class CloudinaryService : ICloudinaryService
             cancellationToken);
     }
 
+    public Task<CloudinaryUploadResult> UploadGalleryImageAsync(
+        Stream fileStream,
+        string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        var transformation = new Transformation()
+            .Width(1920)
+            .Quality("auto")
+            .FetchFormat("auto");
+
+        return UploadImageAsync(
+            fileStream,
+            fileName,
+            "velora/gallery",
+            transformation,
+            cancellationToken);
+    }
+
     public async Task DeleteImageAsync(
         string publicId,
         CancellationToken cancellationToken = default)

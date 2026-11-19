@@ -1,3 +1,4 @@
+using Hotel_Management_System_Backend_dotNet.Common.Constants;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Booking;
 using Hotel_Management_System_Backend_dotNet.Entities;
@@ -239,6 +240,716 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         // =========================================================
+        // GET ALL RESERVATIONS (STAFF / FRONT DESK / PMS)
+        // =========================================================
+        [HttpGet]
+        [AllowAnonymous]
+        public async Task<ActionResult<List<BookingResponseDto>>> GetReservations(
+            [FromQuery] string? search,
+            [FromQuery] string? status,
+            [FromQuery] string? category,
+            [FromQuery] DateOnly? checkInDate,
+            [FromQuery] DateOnly? checkOutDate,
+            [FromQuery] string? view,
+            [FromQuery] int limit = 100,
+            CancellationToken cancellationToken = default)
+        {
+            var query = _dbContext.Bookings
+                .AsNoTracking()
+                .Include(b => b.Room)
+                    .ThenInclude(r => r!.Images)
+                .AsQueryable();
+
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+
+            // 1. View filters
+            if (string.Equals(view, "arrivals", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(b => b.CheckInDate == today && b.Status != BookingStatus.Cancelled);
+            }
+            else if (string.Equals(view, "departures", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(b => b.CheckOutDate == today && b.Status != BookingStatus.Cancelled);
+            }
+            else if (string.Equals(view, "in-house", StringComparison.OrdinalIgnoreCase) || string.Equals(view, "inhouse", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(b => b.Status == BookingStatus.CheckedIn || (b.Status == BookingStatus.Confirmed && b.CheckInDate <= today && b.CheckOutDate >= today));
+            }
+            else if (string.Equals(view, "upcoming", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(b => b.CheckInDate > today && b.Status != BookingStatus.Cancelled);
+            }
+
+            // 2. Status filter
+            if (!string.IsNullOrWhiteSpace(status) && !string.Equals(status, "all", StringComparison.OrdinalIgnoreCase))
+            {
+                var s = status.Trim().ToLowerInvariant();
+                if (s == "confirmed")
+                    query = query.Where(b => b.Status == BookingStatus.Confirmed);
+                else if (s == "checked-in" || s == "checkedin" || s == "in-house" || s == "inhouse")
+                    query = query.Where(b => b.Status == BookingStatus.CheckedIn);
+                else if (s == "checked-out" || s == "checkedout" || s == "completed")
+                    query = query.Where(b => b.Status == BookingStatus.Completed);
+                else if (s == "pending" || s == "pendingpayment")
+                    query = query.Where(b => b.Status == BookingStatus.PendingPayment);
+                else if (s == "cancelled")
+                    query = query.Where(b => b.Status == BookingStatus.Cancelled);
+                else if (s == "no-show" || s == "noshow")
+                    query = query.Where(b => b.Status == BookingStatus.NoShow);
+            }
+
+            // 3. Category filter
+            if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category, "all", StringComparison.OrdinalIgnoreCase))
+            {
+                var cat = category.Trim().ToLower();
+                query = query.Where(b => b.Room != null && b.Room.Category.ToLower() == cat);
+            }
+
+            // 4. Date filters
+            if (checkInDate.HasValue)
+            {
+                query = query.Where(b => b.CheckInDate >= checkInDate.Value);
+            }
+            if (checkOutDate.HasValue)
+            {
+                query = query.Where(b => b.CheckOutDate <= checkOutDate.Value);
+            }
+
+            // 5. Search query
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim().ToLower();
+                query = query.Where(b =>
+                    b.GuestName.ToLower().Contains(term) ||
+                    b.GuestEmail.ToLower().Contains(term) ||
+                    b.GuestPhone.ToLower().Contains(term) ||
+                    (b.TransactionId != null && b.TransactionId.ToLower().Contains(term)) ||
+                    (b.Room != null && b.Room.Name.ToLower().Contains(term)) ||
+                    (b.Room != null && b.Room.RoomNumber.ToString().Contains(term)));
+            }
+
+            var bookings = await query
+                .OrderByDescending(b => b.CreatedAt)
+                .Take(limit)
+                .ToListAsync(cancellationToken);
+
+            return Ok(bookings.Select(MapToBookingResponse).ToList());
+        }
+
+        // =========================================================
+        // FRONT DESK SUMMARY (KPI COUNTERS FOR DASHBOARD & QUEUES)
+        // =========================================================
+        [HttpGet("front-desk-summary")]
+        [AllowAnonymous]
+        public async Task<IActionResult> GetFrontDeskSummary(CancellationToken cancellationToken)
+        {
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+
+            var bookingsToday = await _dbContext.Bookings
+                .AsNoTracking()
+                .Where(b => b.Status != BookingStatus.Cancelled &&
+                            (b.CheckInDate == today || b.CheckOutDate == today || b.Status == BookingStatus.CheckedIn))
+                .ToListAsync(cancellationToken);
+
+            var totalArrivals = bookingsToday.Count(b => b.CheckInDate == today);
+            var arrivalsCheckedIn = bookingsToday.Count(b => b.CheckInDate == today && b.Status == BookingStatus.CheckedIn);
+            var arrivalsPending = totalArrivals - arrivalsCheckedIn;
+
+            var totalDepartures = bookingsToday.Count(b => b.CheckOutDate == today);
+            var departuresCheckedOut = bookingsToday.Count(b => b.CheckOutDate == today && b.Status == BookingStatus.Completed);
+            var departuresPending = totalDepartures - departuresCheckedOut;
+
+            var inHouseGuests = bookingsToday.Count(b => b.Status == BookingStatus.CheckedIn ||
+                (b.Status == BookingStatus.Confirmed && b.CheckInDate <= today && b.CheckOutDate >= today));
+
+            var totalRooms = await _dbContext.Rooms.CountAsync(cancellationToken);
+            var occupiedRooms = await _dbContext.Rooms.CountAsync(r => r.Status == Statuses.Occupied, cancellationToken);
+            var availableRooms = await _dbContext.Rooms.CountAsync(r => r.Status == Statuses.Available, cancellationToken);
+            var cleaningRooms = await _dbContext.Rooms.CountAsync(r => r.Status == Statuses.Cleaning, cancellationToken);
+
+            var occupancyRate = totalRooms > 0 ? (double)occupiedRooms / totalRooms * 100 : 0.0;
+
+            return Ok(new
+            {
+                today = today.ToString("yyyy-MM-dd"),
+                arrivals = new
+                {
+                    total = totalArrivals,
+                    checkedIn = arrivalsCheckedIn,
+                    pending = Math.Max(0, arrivalsPending)
+                },
+                departures = new
+                {
+                    total = totalDepartures,
+                    checkedOut = departuresCheckedOut,
+                    pending = Math.Max(0, departuresPending)
+                },
+                inHouse = inHouseGuests,
+                rooms = new
+                {
+                    total = totalRooms,
+                    available = availableRooms,
+                    occupied = occupiedRooms,
+                    cleaning = cleaningRooms,
+                    occupancyRate = Math.Round(occupancyRate, 1)
+                }
+            });
+        }
+
+        // =========================================================
+        // CALENDAR TAPE CHART DATA
+        // =========================================================
+        [HttpGet("calendar")]
+        [AllowAnonymous]
+        public async Task<IActionResult> GetCalendarData(
+            [FromQuery] int? year,
+            [FromQuery] int? month,
+            CancellationToken cancellationToken)
+        {
+            var now = DateTime.UtcNow;
+            var targetYear = year ?? now.Year;
+            var targetMonth = month ?? now.Month;
+
+            var startOfMonth = new DateOnly(targetYear, targetMonth, 1);
+            var daysInMonth = DateTime.DaysInMonth(targetYear, targetMonth);
+            var endOfMonth = new DateOnly(targetYear, targetMonth, daysInMonth);
+
+            var rooms = await _dbContext.Rooms
+                .AsNoTracking()
+                .OrderBy(r => r.RoomNumber)
+                .Select(r => new
+                {
+                    r.Id,
+                    r.RoomNumber,
+                    r.Name,
+                    r.Category,
+                    r.Floor,
+                    r.Status,
+                    r.Price,
+                    r.Capacity,
+                    r.BedType
+                })
+                .ToListAsync(cancellationToken);
+
+            var dbBookings = await _dbContext.Bookings
+                .AsNoTracking()
+                .Include(b => b.Room)
+                .Where(b => b.Status != BookingStatus.Cancelled &&
+                            b.CheckInDate <= endOfMonth &&
+                            b.CheckOutDate >= startOfMonth)
+                .ToListAsync(cancellationToken);
+
+            var bookings = dbBookings.Select(b => new
+            {
+                b.Id,
+                ConfirmationNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}",
+                b.RoomId,
+                RoomNumber = b.Room != null ? b.Room.RoomNumber : 0,
+                RoomName = b.Room != null ? b.Room.Name : "",
+                RoomCategory = b.Room != null ? b.Room.Category : "",
+                b.GuestName,
+                b.GuestEmail,
+                b.GuestPhone,
+                b.CheckInDate,
+                b.CheckOutDate,
+                b.GuestsCount,
+                b.TotalPrice,
+                Status = b.Status switch
+                {
+                    BookingStatus.CheckedIn => "checked-in",
+                    BookingStatus.Confirmed => "confirmed",
+                    BookingStatus.Completed => "completed",
+                    BookingStatus.PendingPayment => "pending",
+                    _ => b.Status.ToString().ToLowerInvariant()
+                },
+                b.PaymentMethod,
+                b.SpecialRequests
+            }).ToList();
+
+            return Ok(new
+            {
+                year = targetYear,
+                month = targetMonth,
+                daysInMonth,
+                rooms,
+                bookings
+            });
+        }
+
+        // =========================================================
+        // FRONT DESK: CREATE WALK-IN / MANUAL RESERVATION
+        // =========================================================
+        [HttpPost("staff-create")]
+        [AllowAnonymous]
+        public async Task<ActionResult<BookingResponseDto>> StaffCreateBooking(
+            [FromBody] StaffCreateBookingRequestDto dto,
+            CancellationToken cancellationToken)
+        {
+            if (dto.CheckOutDate <= dto.CheckInDate)
+            {
+                return BadRequest(new { message = "Check-out date must be after check-in date." });
+            }
+
+            var room = await _dbContext.Rooms
+                .Include(r => r.Images)
+                .FirstOrDefaultAsync(r => r.Id == dto.RoomId, cancellationToken);
+
+            if (room is null)
+            {
+                return NotFound(new { message = "Selected room not found." });
+            }
+
+            // Check if room has overlapping active bookings
+            var conflict = await _dbContext.Bookings.AnyAsync(b =>
+                b.RoomId == dto.RoomId &&
+                dto.CheckInDate < b.CheckOutDate &&
+                dto.CheckOutDate > b.CheckInDate &&
+                (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn),
+                cancellationToken);
+
+            if (conflict)
+            {
+                return Conflict(new { message = $"Room #{room.RoomNumber} is already booked for the selected date range." });
+            }
+
+            var nights = Math.Max(1, dto.CheckOutDate.DayNumber - dto.CheckInDate.DayNumber);
+            var totalPrice = dto.TotalPrice.HasValue && dto.TotalPrice.Value > 0
+                ? dto.TotalPrice.Value
+                : room.Price * nights;
+
+            var user = await _userManager.GetUserAsync(User);
+            var assignedUserId = user?.Id;
+            if (string.IsNullOrEmpty(assignedUserId))
+            {
+                var adminUser = await _userManager.FindByEmailAsync("admin@velora.com") ??
+                                await _dbContext.Users.FirstOrDefaultAsync(cancellationToken);
+                assignedUserId = adminUser?.Id ?? "00000000-0000-0000-0000-000000000000";
+            }
+
+            var initialStatus = BookingStatus.Confirmed;
+            if (string.Equals(dto.Status, "CheckedIn", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(dto.Status, "checked-in", StringComparison.OrdinalIgnoreCase))
+            {
+                initialStatus = BookingStatus.CheckedIn;
+                room.Status = Statuses.Occupied;
+            }
+
+            var booking = new Booking
+            {
+                Id = Guid.NewGuid(),
+                RoomId = room.Id,
+                Room = room,
+                UserId = assignedUserId,
+                CheckInDate = dto.CheckInDate,
+                CheckOutDate = dto.CheckOutDate,
+                GuestsCount = Math.Clamp(dto.GuestsCount, 1, room.Capacity),
+                TotalPrice = totalPrice,
+                Status = initialStatus,
+                IsBookingForSomeoneElse = false,
+                GuestName = string.IsNullOrWhiteSpace(dto.GuestName) ? "Walk-in Guest" : dto.GuestName.Trim(),
+                GuestEmail = string.IsNullOrWhiteSpace(dto.GuestEmail) ? "frontdesk@velora.com" : dto.GuestEmail.Trim(),
+                GuestPhone = string.IsNullOrWhiteSpace(dto.GuestPhone) ? "+880 1700-000000" : dto.GuestPhone.Trim(),
+                SpecialRequests = dto.SpecialRequests?.Trim(),
+                ArrivalTime = dto.ArrivalTime?.Trim() ?? "14:00",
+                PaymentMethod = dto.PaymentMethod ?? "Cash",
+                TransactionId = "FO-" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant(),
+                PaidAt = string.Equals(dto.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase) ? DateTime.UtcNow : null,
+                CreatedAt = DateTime.UtcNow,
+                UpdatedAt = DateTime.UtcNow
+            };
+
+            _dbContext.Bookings.Add(booking);
+
+            // Generate notification for staff activity feed
+            _dbContext.Notifications.Add(new Notification
+            {
+                Title = $"Front Desk: New {initialStatus} Reservation",
+                Message = $"Room #{room.RoomNumber} ({room.Category}) booked for {booking.GuestName} from {booking.CheckInDate} to {booking.CheckOutDate}.",
+                Type = "booking",
+                Link = "/pms/reservations",
+                TargetRole = "Staff",
+                CreatedAt = DateTime.UtcNow
+            });
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return CreatedAtAction(nameof(GetBookingById), new { id = booking.Id }, MapToBookingResponse(booking));
+        }
+
+        // =========================================================
+        // FRONT DESK: CHECK-IN GUEST
+        // =========================================================
+        [HttpPost("{id:guid}/check-in")]
+        [AllowAnonymous]
+        public async Task<ActionResult<BookingResponseDto>> CheckInGuest(Guid id, CancellationToken cancellationToken)
+        {
+            var booking = await _dbContext.Bookings
+                .Include(b => b.Room)
+                    .ThenInclude(r => r!.Images)
+                .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
+
+            if (booking is null)
+            {
+                return NotFound(new { message = "Reservation not found." });
+            }
+
+            booking.Status = BookingStatus.CheckedIn;
+            booking.UpdatedAt = DateTime.UtcNow;
+
+            if (booking.Room != null)
+            {
+                booking.Room.Status = Statuses.Occupied;
+            }
+
+            _dbContext.Notifications.Add(new Notification
+            {
+                Title = $"Check-In Complete: {booking.GuestName}",
+                Message = $"Guest {booking.GuestName} checked in to Room #{booking.Room?.RoomNumber ?? 0}. Room status is now Occupied.",
+                Type = "booking",
+                Link = "/pms/front-desk",
+                TargetRole = "Staff",
+                CreatedAt = DateTime.UtcNow
+            });
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return Ok(MapToBookingResponse(booking));
+        }
+
+        // =========================================================
+        // FRONT DESK: CHECK-OUT GUEST
+        // =========================================================
+        [HttpPost("{id:guid}/check-out")]
+        [AllowAnonymous]
+        public async Task<ActionResult<BookingResponseDto>> CheckOutGuest(Guid id, CancellationToken cancellationToken)
+        {
+            var booking = await _dbContext.Bookings
+                .Include(b => b.Room)
+                    .ThenInclude(r => r!.Images)
+                .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
+
+            if (booking is null)
+            {
+                return NotFound(new { message = "Reservation not found." });
+            }
+
+            booking.Status = BookingStatus.Completed;
+            booking.UpdatedAt = DateTime.UtcNow;
+
+            if (booking.Room != null)
+            {
+                booking.Room.Status = Statuses.Cleaning; // Standard housekeeping queue
+            }
+
+            _dbContext.Notifications.Add(new Notification
+            {
+                Title = $"Check-Out Complete: {booking.GuestName}",
+                Message = $"Guest {booking.GuestName} checked out from Room #{booking.Room?.RoomNumber ?? 0}. Room is scheduled for Cleaning.",
+                Type = "booking",
+                Link = "/pms/front-desk",
+                TargetRole = "Staff",
+                CreatedAt = DateTime.UtcNow
+            });
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return Ok(MapToBookingResponse(booking));
+        }
+
+        // =========================================================
+        // FRONT DESK: ROOM TRANSFER / REASSIGN ROOM
+        // =========================================================
+        [HttpPost("{id:guid}/reassign-room")]
+        [AllowAnonymous]
+        public async Task<ActionResult<BookingResponseDto>> ReassignRoom(
+            Guid id,
+            [FromBody] ReassignRoomRequestDto dto,
+            CancellationToken cancellationToken)
+        {
+            var booking = await _dbContext.Bookings
+                .Include(b => b.Room)
+                .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
+
+            if (booking is null)
+            {
+                return NotFound(new { message = "Reservation not found." });
+            }
+
+            var newRoom = await _dbContext.Rooms
+                .Include(r => r.Images)
+                .FirstOrDefaultAsync(r => r.Id == dto.NewRoomId, cancellationToken);
+
+            if (newRoom is null)
+            {
+                return NotFound(new { message = "Target room not found." });
+            }
+
+            // Check conflict on new room
+            var conflict = await _dbContext.Bookings.AnyAsync(b =>
+                b.Id != booking.Id &&
+                b.RoomId == dto.NewRoomId &&
+                booking.CheckInDate < b.CheckOutDate &&
+                booking.CheckOutDate > b.CheckInDate &&
+                (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn),
+                cancellationToken);
+
+            if (conflict)
+            {
+                return Conflict(new { message = $"Room #{newRoom.RoomNumber} is already occupied or booked for these dates." });
+            }
+
+            var oldRoom = booking.Room;
+            if (booking.Status == BookingStatus.CheckedIn)
+            {
+                if (oldRoom != null) oldRoom.Status = Statuses.Cleaning;
+                newRoom.Status = Statuses.Occupied;
+            }
+
+            booking.RoomId = newRoom.Id;
+            booking.Room = newRoom;
+            booking.UpdatedAt = DateTime.UtcNow;
+
+            _dbContext.Notifications.Add(new Notification
+            {
+                Title = $"Room Transfer: {booking.GuestName}",
+                Message = $"Guest {booking.GuestName} transferred from Room #{oldRoom?.RoomNumber ?? 0} to Room #{newRoom.RoomNumber}.",
+                Type = "booking",
+                Link = "/pms/front-desk",
+                TargetRole = "Staff",
+                CreatedAt = DateTime.UtcNow
+            });
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return Ok(MapToBookingResponse(booking));
+        }
+
+        // =========================================================
+        // FRONT DESK: UPDATE STATUS (Confirmed, CheckedIn, Completed, Cancelled, NoShow)
+        // =========================================================
+        [HttpPatch("{id:guid}/status")]
+        [AllowAnonymous]
+        public async Task<ActionResult<BookingResponseDto>> UpdateBookingStatus(
+            Guid id,
+            [FromBody] UpdateBookingStatusRequestDto dto,
+            CancellationToken cancellationToken)
+        {
+            var booking = await _dbContext.Bookings
+                .Include(b => b.Room)
+                    .ThenInclude(r => r!.Images)
+                .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
+
+            if (booking is null)
+            {
+                return NotFound(new { message = "Reservation not found." });
+            }
+
+            var s = dto.Status.Trim().ToLowerInvariant();
+            if (s == "confirmed")
+            {
+                booking.Status = BookingStatus.Confirmed;
+            }
+            else if (s == "checked-in" || s == "checkedin")
+            {
+                booking.Status = BookingStatus.CheckedIn;
+                if (booking.Room != null) booking.Room.Status = Statuses.Occupied;
+            }
+            else if (s == "completed" || s == "checked-out" || s == "checkedout")
+            {
+                booking.Status = BookingStatus.Completed;
+                if (booking.Room != null) booking.Room.Status = Statuses.Cleaning;
+            }
+            else if (s == "cancelled")
+            {
+                booking.Status = BookingStatus.Cancelled;
+            }
+            else if (s == "no-show" || s == "noshow")
+            {
+                booking.Status = BookingStatus.NoShow;
+            }
+            else
+            {
+                return BadRequest(new { message = $"Unrecognized status '{dto.Status}'." });
+            }
+
+            booking.UpdatedAt = DateTime.UtcNow;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return Ok(MapToBookingResponse(booking));
+        }
+
+        // =========================================================
+        // FRONT DESK: UPDATE DETAILS (Guest info, dates, notes)
+        // =========================================================
+        [HttpPatch("{id:guid}/details")]
+        [AllowAnonymous]
+        public async Task<ActionResult<BookingResponseDto>> UpdateBookingDetails(
+            Guid id,
+            [FromBody] UpdateBookingDetailsRequestDto dto,
+            CancellationToken cancellationToken)
+        {
+            var booking = await _dbContext.Bookings
+                .Include(b => b.Room)
+                    .ThenInclude(r => r!.Images)
+                .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
+
+            if (booking is null)
+            {
+                return NotFound(new { message = "Reservation not found." });
+            }
+
+            if (!string.IsNullOrWhiteSpace(dto.GuestName)) booking.GuestName = dto.GuestName.Trim();
+            if (!string.IsNullOrWhiteSpace(dto.GuestEmail)) booking.GuestEmail = dto.GuestEmail.Trim();
+            if (!string.IsNullOrWhiteSpace(dto.GuestPhone)) booking.GuestPhone = dto.GuestPhone.Trim();
+            if (dto.SpecialRequests != null) booking.SpecialRequests = dto.SpecialRequests.Trim();
+            if (dto.ArrivalTime != null) booking.ArrivalTime = dto.ArrivalTime.Trim();
+            if (dto.PaymentMethod != null) booking.PaymentMethod = dto.PaymentMethod.Trim();
+            if (dto.GuestsCount.HasValue && dto.GuestsCount > 0) booking.GuestsCount = dto.GuestsCount.Value;
+            if (dto.TotalPrice.HasValue && dto.TotalPrice > 0) booking.TotalPrice = dto.TotalPrice.Value;
+
+            if (dto.CheckInDate.HasValue && dto.CheckOutDate.HasValue && dto.CheckOutDate > dto.CheckInDate)
+            {
+                // Verify conflict
+                var conflict = await _dbContext.Bookings.AnyAsync(b =>
+                    b.Id != booking.Id &&
+                    b.RoomId == booking.RoomId &&
+                    dto.CheckInDate < b.CheckOutDate &&
+                    dto.CheckOutDate > b.CheckInDate &&
+                    (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn),
+                    cancellationToken);
+
+                if (conflict)
+                {
+                    return Conflict(new { message = "Room is occupied or booked by another guest for the updated date range." });
+                }
+
+                booking.CheckInDate = dto.CheckInDate.Value;
+                booking.CheckOutDate = dto.CheckOutDate.Value;
+            }
+
+            booking.UpdatedAt = DateTime.UtcNow;
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return Ok(MapToBookingResponse(booking));
+        }
+
+        // =========================================================
+        // FRONT DESK CASHIER: SETTLE FOLIO PAYMENT
+        // =========================================================
+        [HttpPost("{id:guid}/settle-payment")]
+        [AllowAnonymous]
+        public async Task<ActionResult<BookingResponseDto>> SettlePayment(
+            Guid id,
+            [FromBody] SettlePaymentRequestDto dto,
+            CancellationToken cancellationToken)
+        {
+            var booking = await _dbContext.Bookings
+                .Include(b => b.Room)
+                    .ThenInclude(r => r!.Images)
+                .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
+
+            if (booking is null)
+            {
+                return NotFound(new { message = "Reservation not found." });
+            }
+
+            var method = string.IsNullOrWhiteSpace(dto.PaymentMethod) ? "Cash" : dto.PaymentMethod.Trim();
+            booking.PaymentMethod = method;
+            booking.PaidAt = DateTime.UtcNow;
+            booking.TransactionId = "CASHIER-" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+            booking.UpdatedAt = DateTime.UtcNow;
+
+            _dbContext.Notifications.Add(new Notification
+            {
+                Title = $"Cashier Folio Settled: {booking.GuestName}",
+                Message = $"Payment of ৳{booking.TotalPrice:N0} settled via {method} for Room #{booking.Room?.RoomNumber ?? 0}.",
+                Type = "payment",
+                Link = "/pms/front-desk/cashier",
+                TargetRole = "Staff",
+                CreatedAt = DateTime.UtcNow
+            });
+
+            await _dbContext.SaveChangesAsync(cancellationToken);
+
+            return Ok(MapToBookingResponse(booking));
+        }
+
+        // =========================================================
+        // FRONT DESK CASHIER: TRANSACTIONS & REVENUE SUMMARY
+        // =========================================================
+        [HttpGet("cashier-transactions")]
+        [AllowAnonymous]
+        public async Task<IActionResult> GetCashierTransactions(CancellationToken cancellationToken)
+        {
+            var today = DateTime.UtcNow.Date;
+
+            var paidBookings = await _dbContext.Bookings
+                .AsNoTracking()
+                .Include(b => b.Room)
+                .Where(b => b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled)
+                .OrderByDescending(b => b.PaidAt)
+                .Take(50)
+                .ToListAsync(cancellationToken);
+
+            var todayPaid = paidBookings.Where(b => b.PaidAt.HasValue && b.PaidAt.Value.Date == today).ToList();
+            var totalCollectedToday = todayPaid.Sum(b => (long)b.TotalPrice);
+            var cashTotal = todayPaid.Where(b => b.PaymentMethod != null && b.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(b => (long)b.TotalPrice);
+            var cardTotal = todayPaid.Where(b => b.PaymentMethod != null && (b.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || b.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase))).Sum(b => (long)b.TotalPrice);
+            var otherTotal = totalCollectedToday - cashTotal - cardTotal;
+
+            var pendingDbFolios = await _dbContext.Bookings
+                .AsNoTracking()
+                .Include(b => b.Room)
+                .Where(b => !b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled)
+                .OrderByDescending(b => b.CreatedAt)
+                .Take(20)
+                .ToListAsync(cancellationToken);
+
+            var pendingFolios = pendingDbFolios.Select(b => new
+            {
+                b.Id,
+                ConfirmationNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}",
+                b.GuestName,
+                b.GuestPhone,
+                RoomNumber = b.Room != null ? b.Room.RoomNumber : 0,
+                RoomCategory = b.Room != null ? b.Room.Category : "",
+                b.TotalPrice,
+                b.CheckInDate,
+                b.CheckOutDate,
+                Status = b.Status.ToString()
+            }).ToList();
+
+            var transactions = paidBookings.Select(b => new
+            {
+                b.Id,
+                ConfirmationNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}",
+                TransactionId = b.TransactionId ?? ("TXN-" + b.Id.ToString()[..8].ToUpperInvariant()),
+                b.GuestName,
+                b.GuestPhone,
+                RoomNumber = b.Room != null ? b.Room.RoomNumber : 0,
+                RoomCategory = b.Room != null ? b.Room.Category : "",
+                Amount = b.TotalPrice,
+                PaymentMethod = b.PaymentMethod ?? "Cash",
+                PaidAt = b.PaidAt,
+                Status = "Settled"
+            }).ToList();
+
+            return Ok(new
+            {
+                summary = new
+                {
+                    totalCollectedToday,
+                    cashTotal,
+                    cardTotal,
+                    otherTotal,
+                    transactionsCount = todayPaid.Count
+                },
+                transactions,
+                pendingFolios
+            });
+        }
+
+        // =========================================================
         // GET CURRENT USER'S BOOKINGS
         // =========================================================
         [HttpGet("my-bookings")]
@@ -266,16 +977,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // GET BOOKING BY ID
         // =========================================================
         [HttpGet("{id:guid}")]
+        [AllowAnonymous]
         public async Task<ActionResult<BookingResponseDto>> GetBookingById(
             Guid id,
             CancellationToken cancellationToken)
         {
-            var user = await _userManager.GetUserAsync(User);
-            if (user is null)
-            {
-                return Unauthorized();
-            }
-
             var booking = await _dbContext.Bookings
                 .AsNoTracking()
                 .Include(b => b.Room)
@@ -287,8 +993,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = "Booking not found." });
             }
 
-            var isAdmin = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Staff);
-            if (!isAdmin && booking.UserId != user.Id)
+            var user = await _userManager.GetUserAsync(User);
+            var isAdmin = user != null && (User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Staff));
+            if (user != null && !isAdmin && booking.UserId != user.Id)
             {
                 return Forbid();
             }
@@ -432,8 +1139,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private static BookingResponseDto MapToBookingResponse(Booking b)
         {
             var nights = Math.Max(1, b.CheckOutDate.DayNumber - b.CheckInDate.DayNumber);
-            var firstImage = b.Room?.Images.FirstOrDefault()?.ImageUrl;
+            var firstImage = b.Room?.Images?.FirstOrDefault()?.ImageUrl;
             var confNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}";
+            var isPaid = b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn || b.Status == BookingStatus.Completed || b.PaidAt.HasValue;
 
             return new BookingResponseDto
             {
@@ -442,6 +1150,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 RoomId = b.RoomId,
                 RoomName = b.Room?.Name ?? "Room",
                 RoomCategory = b.Room?.Category ?? "Standard",
+                RoomNumber = b.Room?.RoomNumber,
+                Floor = b.Room?.Floor,
+                RoomStatus = b.Room?.Status,
+                RoomPrice = b.Room?.Price,
                 RoomImage = firstImage,
                 CheckInDate = b.CheckInDate,
                 CheckOutDate = b.CheckOutDate,
@@ -452,8 +1164,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 {
                     BookingStatus.PendingPayment => "pending",
                     BookingStatus.Confirmed => "confirmed",
+                    BookingStatus.CheckedIn => "checked-in",
                     BookingStatus.Completed => "completed",
                     BookingStatus.Cancelled => "cancelled",
+                    BookingStatus.NoShow => "no-show",
                     _ => b.Status.ToString().ToLowerInvariant()
                 },
                 PaymentExpiresAt = b.PaymentExpiresAt,
@@ -463,10 +1177,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 GuestPhone = b.GuestPhone,
                 SpecialRequests = b.SpecialRequests,
                 ArrivalTime = b.ArrivalTime,
-                PaymentMethod = b.PaymentMethod,
+                PaymentMethod = b.PaymentMethod ?? "Pay at Hotel",
+                PaymentStatus = isPaid ? "Paid" : "Pending",
                 TransactionId = b.TransactionId,
                 PaidAt = b.PaidAt,
-                CreatedAt = b.CreatedAt
+                CreatedAt = b.CreatedAt,
+                UpdatedAt = b.UpdatedAt
             };
         }
     }

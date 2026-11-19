@@ -16,6 +16,9 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<SystemSetting> SystemSettings { get; set; }
         public DbSet<Offer> Offers { get; set; }
         public DbSet<RoomType> RoomTypes { get; set; }
+        public DbSet<GalleryImage> GalleryImages { get; set; }
+        public DbSet<ContactMessage> ContactMessages { get; set; }
+        public DbSet<Notification> Notifications { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {

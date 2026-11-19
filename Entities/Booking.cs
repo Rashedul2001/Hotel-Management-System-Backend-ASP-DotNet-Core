@@ -2,10 +2,12 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
 {
     public enum BookingStatus
     {
-        PendingPayment, // Locked while user completes payment (15 minutes)
-        Confirmed,      // Payment successful
-        Cancelled,      // Cancelled by user or expired
-        Completed       // Stay is over
+        PendingPayment = 0, // Locked while user completes payment (15 minutes)
+        Confirmed = 1,      // Payment successful
+        Cancelled = 2,      // Cancelled by user or expired
+        Completed = 3,      // Stay is over / Checked-out
+        CheckedIn = 4,      // Currently checked in at the hotel
+        NoShow = 5          // Guest did not arrive
     }
 
     public class Booking 

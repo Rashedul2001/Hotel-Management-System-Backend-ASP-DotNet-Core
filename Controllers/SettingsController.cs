@@ -258,7 +258,7 @@ public class SettingsController(
         {
             hotelName = settings.GetValueOrDefault("Hotel_Name", "Hotel Velora"),
             tagline = settings.GetValueOrDefault("Hotel_Tagline", "Luxury Sanctuary & Unrivaled Hospitality"),
-            address = settings.GetValueOrDefault("Hotel_Address", "124 Marine Drive, Cox's Bazar, Bangladesh"),
+            address = settings.GetValueOrDefault("Hotel_Address", "Sobujbag, Savar Bus Stand, Savar, Dhaka, Bangladesh"),
             phone = settings.GetValueOrDefault("Hotel_Phone", "+880 1700-000000"),
             email = settings.GetValueOrDefault("Hotel_Email", "concierge@hotelvelora.com"),
             checkInTime = settings.GetValueOrDefault("Hotel_CheckInTime", "14:00"),
