@@ -8,6 +8,7 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         public string Category { get; set; }
         public int Floor { get; set; }
         public string Status { get; set; }
+        public bool IsFeatured { get; set; } = false;
         public int Price { get; set; }
         public int Capacity { get; set; }
         public int BedCount { get; set; }

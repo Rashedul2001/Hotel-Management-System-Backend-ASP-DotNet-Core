@@ -12,6 +12,16 @@ public interface ICloudinaryService
         string fileName,
         CancellationToken cancellationToken = default);
 
+    Task<CloudinaryUploadResult> UploadHeroImageAsync(
+        Stream fileStream,
+        string fileName,
+        CancellationToken cancellationToken = default);
+
+    Task<CloudinaryUploadResult> UploadOfferImageAsync(
+        Stream fileStream,
+        string fileName,
+        CancellationToken cancellationToken = default);
+
     Task DeleteImageAsync(
         string publicId,
         CancellationToken cancellationToken = default);

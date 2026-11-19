@@ -15,6 +15,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
 
         public string? SpecialRequests { get; set; }
         public string? ArrivalTime { get; set; }
+        public int? OfferId { get; set; }
     }
 
     public class BookingResponseDto
@@ -39,6 +40,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
         public string GuestPhone { get; set; } = string.Empty;
         public string? SpecialRequests { get; set; }
         public string? ArrivalTime { get; set; }
+        public int? OfferId { get; set; }
 
         public string? PaymentMethod { get; set; }
         public string? TransactionId { get; set; }

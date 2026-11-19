@@ -79,6 +79,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Room
 		public string? SortBy { get; set; } 
 		public bool IsAscending { get; set; } = true;
 		public string? Status { get; set; }
+		public bool? IsFeatured { get; set; }
 		public bool? ExcludeUnavailable { get; set; }
 		public bool? IncludeAll { get; set; }
 

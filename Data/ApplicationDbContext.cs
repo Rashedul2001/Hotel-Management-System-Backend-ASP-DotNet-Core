@@ -13,10 +13,29 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<Review> Reviews { get; set; }
         public DbSet<UserProfile> UserProfiles { get; set; }
         public DbSet<Booking> Bookings { get; set; }
+        public DbSet<SystemSetting> SystemSettings { get; set; }
+        public DbSet<Offer> Offers { get; set; }
+        public DbSet<RoomType> RoomTypes { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
             base.OnModelCreating(builder);
+
+            builder.Entity<RoomType>()
+                .HasIndex(rt => rt.Name)
+                .IsUnique();
+
+            builder.Entity<SystemSetting>()
+                .HasIndex(s => s.Key)
+                .IsUnique();
+
+            builder.Entity<Offer>(entity =>
+            {
+                entity.HasOne(o => o.Room)
+                    .WithMany()
+                    .HasForeignKey(o => o.RoomId)
+                    .OnDelete(DeleteBehavior.SetNull);
+            });
 
             builder.Entity<Room>()
                 .HasIndex(r => r.RoomNumber)
@@ -35,6 +54,11 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                     .WithMany()
                     .HasForeignKey(b => b.UserId)
                     .OnDelete(DeleteBehavior.Cascade);
+
+                entity.HasOne(b => b.Offer)
+                    .WithMany()
+                    .HasForeignKey(b => b.OfferId)
+                    .OnDelete(DeleteBehavior.SetNull);
 
                 entity.HasIndex(b => b.RoomId);
                 entity.HasIndex(b => b.UserId);

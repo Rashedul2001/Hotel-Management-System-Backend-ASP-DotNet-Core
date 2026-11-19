@@ -23,6 +23,9 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         public int GuestsCount { get; set; } = 1;
         public int TotalPrice { get; set; }
 
+        public int? OfferId { get; set; }
+        public Offer? Offer { get; set; }
+
         public BookingStatus Status { get; set; } = BookingStatus.PendingPayment;
 
         // The exact time the temporary lock expires if payment isn't completed (15 mins)

@@ -35,6 +35,7 @@ builder.Services.Configure<CloudinarySettings>(
 );
 
 builder.Services.AddScoped<ICloudinaryService, CloudinaryService>();
+builder.Services.AddScoped<IDashboardService, DashboardService>();
 
 builder.Services.Configure<SSLCommerzSettings>(
     builder.Configuration.GetSection("SSLCommerz")
@@ -544,22 +545,8 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 //---------------------------------------------------------
-// Seeding the Database
-//---------------------------------------------------------
-if (app.Environment.IsDevelopment())
-{
-	using var scope = app.Services.CreateScope();
-	var services = scope.ServiceProvider;
-	var context = services.GetRequiredService<ApplicationDbContext>();
-	// Ensure the database is created
-	context.Database.EnsureCreated();
-	// Seed mock data
-	await MockDataSeeder.SeedRoomsAsync(context);
-}
-
-
 // ---------------------------------------------------------
-// ROLE SEEDING
+// ROLE & MOCK DATA SEEDING
 // ---------------------------------------------------------
 
 using (var scope = app.Services.CreateScope())
@@ -568,9 +555,15 @@ using (var scope = app.Services.CreateScope())
 
     var roleManager = services.GetRequiredService<RoleManager<IdentityRole>>();
     var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
+    var context = services.GetRequiredService<ApplicationDbContext>();
 
     await RoleSeeder.SeedAsync(roleManager);
     await SuperAdminSeeder.SeedAsync(builder.Configuration, userManager, roleManager);
+
+    if (app.Environment.IsDevelopment())
+    {
+        await MockDataSeeder.SeedAllAsync(context, userManager);
+    }
 }
 
 // ---------------------------------------------------------

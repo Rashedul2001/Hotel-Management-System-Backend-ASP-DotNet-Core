@@ -23,6 +23,8 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Room
         [StringLength(50)]
         public string Status { get; set; } = string.Empty;
 
+        public bool IsFeatured { get; set; } = false;
+
         [Required(ErrorMessage = "Price is required.")]
         [Range(100, 50000, ErrorMessage = "Price must be a positive whole number between 100 and 50,000 BDT.")]
         public int Price { get; set; }

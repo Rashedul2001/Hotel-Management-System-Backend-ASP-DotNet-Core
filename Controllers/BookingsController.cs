@@ -144,6 +144,34 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var nights = dto.CheckOutDate.DayNumber - dto.CheckInDate.DayNumber;
             var totalPrice = room.Price * nights;
 
+            int? appliedOfferId = null;
+            if (dto.OfferId.HasValue)
+            {
+                var offer = await _dbContext.Offers
+                    .FirstOrDefaultAsync(o => o.Id == dto.OfferId.Value && o.IsActive, cancellationToken);
+
+                if (offer is null || (offer.ValidUntil.HasValue && offer.ValidUntil.Value < DateTime.UtcNow))
+                {
+                    return BadRequest(new { message = "The selected offer has expired or is no longer active." });
+                }
+
+                bool applies = (offer.RoomId.HasValue && offer.RoomId.Value == room.Id) ||
+                               (!string.IsNullOrWhiteSpace(offer.Category) && string.Equals(offer.Category, room.Category, StringComparison.OrdinalIgnoreCase));
+
+                if (!applies)
+                {
+                    return BadRequest(new { message = "The selected offer does not apply to this room or category." });
+                }
+
+                var pct = offer.DiscountPercentage ?? 0;
+                if (pct > 0)
+                {
+                    var discountAmount = (totalPrice * pct) / 100;
+                    totalPrice = Math.Max(0, totalPrice - discountAmount);
+                }
+                appliedOfferId = offer.Id;
+            }
+
             var booking = new Booking
             {
                 Id = Guid.NewGuid(),
@@ -151,6 +179,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Room = room,
                 UserId = user.Id,
                 User = user,
+                OfferId = appliedOfferId,
                 CheckInDate = dto.CheckInDate,
                 CheckOutDate = dto.CheckOutDate,
                 GuestsCount = Math.Clamp(dto.GuestsCount, 1, room.Capacity),

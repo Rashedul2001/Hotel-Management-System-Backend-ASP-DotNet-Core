@@ -45,6 +45,28 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			return Ok(amenities);
 		}
 
+		[HttpGet("categories")]
+		[AllowAnonymous]
+		public async Task<ActionResult<List<string>>> GetCategories(CancellationToken cancellationToken)
+		{
+			var roomTypeNames = await _context.RoomTypes
+				.AsNoTracking()
+				.OrderBy(rt => rt.BasePrice)
+				.Select(rt => rt.Name)
+				.ToListAsync(cancellationToken);
+
+			if (roomTypeNames.Count == 0)
+			{
+				roomTypeNames = await _context.Rooms
+					.AsNoTracking()
+					.Select(r => r.Category)
+					.Distinct()
+					.ToListAsync(cancellationToken);
+			}
+
+			return Ok(roomTypeNames);
+		}
+
 		[HttpPost("amenities")]
 		[Authorize(Policy = "AdminOnly")]
 		public async Task<ActionResult<AmenityDto>> CreateAmenity(
@@ -199,6 +221,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					room.Capacity >= parameters.MinCapacity.Value);
 			}
 
+			if (parameters.IsFeatured.HasValue)
+			{
+				query = query.Where(room =>
+					room.IsFeatured == parameters.IsFeatured.Value);
+			}
+
 			var amenityIds = ParseAmenityIds(parameters.AmenityIds);
 
 			if (amenityIds.Count > 0)
@@ -261,6 +289,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						Category = room.Category,
 						Floor = room.Floor,
 						Status = room.Status,
+						IsFeatured = room.IsFeatured,
 						Price = (int)room.Price,
 						Capacity = room.Capacity,
 						BedCount = room.BedCount,
@@ -298,6 +327,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						Id = room.Id,
 						Name = room.Name,
 						Category = room.Category,
+						Status = room.Status,
+						IsFeatured = room.IsFeatured,
 						Price = (int)room.Price,
 						Capacity = room.Capacity,
 						BedCount = room.BedCount,
@@ -360,6 +391,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				Category = room.Category,
 				Floor = room.Floor,
 				Status = room.Status,
+				IsFeatured = room.IsFeatured,
 				Price = (int)room.Price,
 				Capacity = room.Capacity,
 				BedCount = room.BedCount,
@@ -466,6 +498,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					Category = dto.Category.Trim(),
 					Floor = dto.Floor,
 					Status = dto.Status.Trim(),
+					IsFeatured = dto.IsFeatured,
 					Price = dto.Price,
 					Capacity = dto.Capacity,
 					BedCount = dto.BedCount,
@@ -669,6 +702,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				room.Category = dto.Category.Trim();
 				room.Floor = dto.Floor;
 				room.Status = dto.Status.Trim();
+				room.IsFeatured = dto.IsFeatured;
 				room.Price = dto.Price;
 				room.Capacity = dto.Capacity;
 				room.BedCount = dto.BedCount;
@@ -777,6 +811,138 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				Category = room.Category,
 				Floor = room.Floor,
 				Status = room.Status,
+				IsFeatured = room.IsFeatured,
+				Price = room.Price,
+				Capacity = room.Capacity,
+				BedCount = room.BedCount,
+				BedType = room.BedType,
+				Size = room.Size,
+				Description = room.Description,
+				CreatedAt = room.CreatedAt,
+				UpdatedAt = room.UpdatedAt,
+				AverageRating = room.AverageRating,
+				TotalReviews = room.TotalReviews,
+				Images = room.Images
+					.Select(image => new RoomImageDto
+					{
+						Id = image.Id,
+						ImageUrl = image.ImageUrl,
+						PublicId = image.PublicId
+					})
+					.ToList(),
+				Amenities = room.Amenities
+					.Select(amenity => new AmenityDto
+					{
+						Id = amenity.Id,
+						Name = amenity.Name
+					})
+					.ToList()
+			});
+		}
+
+		public class UpdateRoomFeaturedRequest
+		{
+			public bool? IsFeatured { get; set; }
+		}
+
+		[HttpPatch("{id:guid}/featured")]
+		[HttpPut("{id:guid}/featured")]
+		[Authorize(Policy = "StaffAccess")]
+		public async Task<ActionResult<RoomResponseDto>> UpdateRoomFeatured(
+			Guid id,
+			[FromBody] UpdateRoomFeaturedRequest? dto,
+			CancellationToken cancellationToken)
+		{
+			var room = await _context.Rooms
+				.Include(r => r.Amenities)
+				.Include(r => r.Images)
+				.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+
+			if (room is null)
+			{
+				return NotFound(new { message = "Room not found." });
+			}
+
+			room.IsFeatured = dto?.IsFeatured ?? !room.IsFeatured;
+			room.UpdatedAt = DateTime.UtcNow;
+
+			await _context.SaveChangesAsync(cancellationToken);
+
+			return Ok(new RoomResponseDto
+			{
+				Id = room.Id,
+				RoomNumber = room.RoomNumber,
+				Name = room.Name,
+				Category = room.Category,
+				Floor = room.Floor,
+				Status = room.Status,
+				IsFeatured = room.IsFeatured,
+				Price = room.Price,
+				Capacity = room.Capacity,
+				BedCount = room.BedCount,
+				BedType = room.BedType,
+				Size = room.Size,
+				Description = room.Description,
+				CreatedAt = room.CreatedAt,
+				UpdatedAt = room.UpdatedAt,
+				AverageRating = room.AverageRating,
+				TotalReviews = room.TotalReviews,
+				Images = room.Images
+					.Select(image => new RoomImageDto
+					{
+						Id = image.Id,
+						ImageUrl = image.ImageUrl,
+						PublicId = image.PublicId
+					})
+					.ToList(),
+				Amenities = room.Amenities
+					.Select(amenity => new AmenityDto
+					{
+						Id = amenity.Id,
+						Name = amenity.Name
+					})
+					.ToList()
+			});
+		}
+
+		public class UpdateRoomPriceRequest
+		{
+			[Range(100, 50000)]
+			public int Price { get; set; }
+		}
+
+		[HttpPatch("{id:guid}/price")]
+		[HttpPut("{id:guid}/price")]
+		[Authorize(Policy = "AdminOnly")]
+		public async Task<ActionResult<RoomResponseDto>> UpdateRoomPrice(
+			Guid id,
+			[FromBody] UpdateRoomPriceRequest dto,
+			CancellationToken cancellationToken)
+		{
+			var room = await _context.Rooms
+				.Include(r => r.Amenities)
+				.Include(r => r.Images)
+				.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+
+			if (room is null)
+			{
+				return NotFound(new { message = "Room not found." });
+			}
+
+			room.Price = dto.Price;
+			room.UpdatedAt = DateTime.UtcNow;
+
+			await _context.SaveChangesAsync(cancellationToken);
+
+			return Ok(new RoomResponseDto
+			{
+				Id = room.Id,
+				RoomNumber = room.RoomNumber,
+				Name = room.Name,
+				Category = room.Category,
+				Floor = room.Floor,
+				Status = room.Status,
+				IsFeatured = room.IsFeatured,
 				Price = room.Price,
 				Capacity = room.Capacity,
 				BedCount = room.BedCount,
