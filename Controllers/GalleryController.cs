@@ -9,12 +9,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class GalleryController(
     ApplicationDbContext context,
-    ICloudinaryService cloudinaryService) : ControllerBase
+    ICloudinaryService cloudinaryService,
+    IAuditService auditService) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
+    private readonly IAuditService _auditService = auditService;
 
     private static readonly HashSet<string> AllowedImageTypes =
     [
@@ -189,6 +192,15 @@ public class GalleryController(
         _context.GalleryImages.Add(galleryImage);
         await _context.SaveChangesAsync(cancellationToken);
 
+        await _auditService.LogAsync(
+            action: "AddGalleryImage",
+            category: "Gallery",
+            entityName: "GalleryImage",
+            entityId: galleryImage.Id.ToString(),
+            details: $"Added gallery image '{galleryImage.Title}' ({galleryImage.Category})",
+            newValues: new { galleryImage.Title, galleryImage.Category, galleryImage.ImageUrl, galleryImage.Featured }
+        );
+
         return CreatedAtAction(nameof(GetImageById), new { id = galleryImage.Id }, new
         {
             id = galleryImage.Id,
@@ -279,6 +291,15 @@ public class GalleryController(
 
         await _context.SaveChangesAsync(cancellationToken);
 
+        await _auditService.LogAsync(
+            action: "UpdateGalleryImage",
+            category: "Gallery",
+            entityName: "GalleryImage",
+            entityId: image.Id.ToString(),
+            details: $"Updated gallery image '{image.Title}' ({image.Category})",
+            newValues: new { image.Title, image.Category, image.ImageUrl, image.Featured }
+        );
+
         return Ok(new
         {
             id = image.Id,
@@ -319,6 +340,15 @@ public class GalleryController(
 
         _context.GalleryImages.Remove(image);
         await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "DeleteGalleryImage",
+            category: "Gallery",
+            entityName: "GalleryImage",
+            entityId: id.ToString(),
+            details: $"Deleted gallery image '{image.Title}' ({image.Category})",
+            oldValues: new { image.Title, image.Category }
+        );
 
         return Ok(new
         {

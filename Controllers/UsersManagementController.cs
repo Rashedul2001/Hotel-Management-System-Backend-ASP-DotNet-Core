@@ -3,6 +3,8 @@ using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.UserManagement;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -12,14 +14,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 {
     [Route("api/users-management")]
     [ApiController]
+    [Authorize(Policy = "AdminOnly")]
     public class UsersManagementController(
         UserManager<ApplicationUser> userManager,
         RoleManager<IdentityRole> roleManager,
-        ApplicationDbContext dbContext) : ControllerBase
+        ApplicationDbContext dbContext,
+        IAuditService auditService) : ControllerBase
     {
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly RoleManager<IdentityRole> _roleManager = roleManager;
         private readonly ApplicationDbContext _dbContext = dbContext;
+        private readonly IAuditService _auditService = auditService;
 
         // GET: api/users-management
         [HttpGet]
@@ -215,6 +220,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
+            await _auditService.LogAsync(
+                action: "CreateUser",
+                category: "Users",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"Created user '{user.FullName}' ({user.Email}) with roles: {string.Join(", ", rolesToAssign)}",
+                newValues: new { user.Email, user.FullName, Roles = rolesToAssign, user.DepartmentId }
+            );
+
             return Ok(new { message = "User created successfully.", id = user.Id, email = user.Email });
         }
 
@@ -232,6 +246,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             {
                 return NotFound(new { message = $"User with ID '{id}' was not found." });
             }
+
+            var oldValues = new { user.Email, user.FullName, user.PhoneNumber, user.DepartmentId, IsActive = user.LockoutEnd == null };
 
             var email = dto.Email.Trim().ToLower();
             if (!string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase))
@@ -284,6 +300,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 await _dbContext.SaveChangesAsync();
             }
 
+            await _auditService.LogAsync(
+                action: "UpdateUser",
+                category: "Users",
+                entityName: "ApplicationUser",
+                entityId: id,
+                details: $"Updated user profile for '{user.FullName}' ({user.Email})",
+                oldValues: oldValues,
+                newValues: new { user.Email, user.FullName, user.PhoneNumber, user.DepartmentId, dto.IsActive }
+            );
+
             return Ok(new { message = "User updated successfully." });
         }
 
@@ -323,6 +349,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
+            await _auditService.LogAsync(
+                action: "AssignRoles",
+                category: "Permissions",
+                entityName: "ApplicationUser",
+                entityId: id,
+                details: $"Updated roles for user '{user.FullName}' ({user.Email}) from [{string.Join(", ", currentRoles)}] to [{string.Join(", ", dto.Roles ?? new List<string>())}]",
+                oldValues: new { Roles = currentRoles },
+                newValues: new { Roles = dto.Roles }
+            );
+
             return Ok(new { message = "Roles assigned successfully.", roles = dto.Roles });
         }
 
@@ -336,8 +372,19 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"User with ID '{id}' was not found." });
             }
 
+            var oldDeptId = user.DepartmentId;
             user.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId;
             await _userManager.UpdateAsync(user);
+
+            await _auditService.LogAsync(
+                action: "AssignDepartment",
+                category: "Users",
+                entityName: "ApplicationUser",
+                entityId: id,
+                details: $"Updated department assignment for user '{user.FullName}'",
+                oldValues: new { DepartmentId = oldDeptId },
+                newValues: new { DepartmentId = user.DepartmentId }
+            );
 
             return Ok(new { message = "Department updated successfully." });
         }
@@ -365,6 +412,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "Failed to reset password.", errors = result.Errors.Select(e => e.Description) });
             }
 
+            await _auditService.LogAsync(
+                action: "AdminResetPassword",
+                category: "Security",
+                entityName: "ApplicationUser",
+                entityId: id,
+                details: $"Administrator reset password for user '{user.FullName}' ({user.Email})"
+            );
+
             return Ok(new { message = "Password reset successfully." });
         }
 
@@ -378,6 +433,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"User with ID '{id}' was not found." });
             }
 
+            var wasActive = user.LockoutEnd == null;
             if (dto.IsActive)
             {
                 user.LockoutEnd = null;
@@ -389,6 +445,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             await _userManager.UpdateAsync(user);
+
+            await _auditService.LogAsync(
+                action: "ToggleUserStatus",
+                category: "Users",
+                entityName: "ApplicationUser",
+                entityId: id,
+                details: $"{(dto.IsActive ? "Activated" : "Suspended")} user '{user.FullName}' ({user.Email})",
+                oldValues: new { IsActive = wasActive },
+                newValues: new { IsActive = dto.IsActive }
+            );
 
             return Ok(new { message = dto.IsActive ? "User activated." : "User suspended.", isActive = dto.IsActive });
         }
@@ -432,6 +498,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             {
                 return BadRequest(new { message = "Failed to delete user.", errors = result.Errors.Select(e => e.Description) });
             }
+
+            await _auditService.LogAsync(
+                action: "DeleteUser",
+                category: "Users",
+                entityName: "ApplicationUser",
+                entityId: id,
+                details: $"Deleted user account '{user.FullName}' ({user.Email})",
+                oldValues: new { user.Email, user.FullName, Roles = roles }
+            );
 
             return Ok(new { message = $"User '{user.FullName}' deleted successfully." });
         }

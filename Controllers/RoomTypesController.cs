@@ -1,6 +1,7 @@
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -9,9 +10,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 
 [ApiController]
 [Route("api/room-types")]
-public class RoomTypesController(ApplicationDbContext context) : ControllerBase
+[Authorize]
+public class RoomTypesController(
+    ApplicationDbContext context,
+    IAuditService auditService) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
+    private readonly IAuditService _auditService = auditService;
 
     public record RoomTypeDto(
         int Id,
@@ -150,6 +155,15 @@ public class RoomTypesController(ApplicationDbContext context) : ControllerBase
         _context.RoomTypes.Add(roomType);
         await _context.SaveChangesAsync(cancellationToken);
 
+        await _auditService.LogAsync(
+            action: "CreateRoomType",
+            category: "Rooms",
+            entityName: "RoomType",
+            entityId: roomType.Id.ToString(),
+            details: $"Created room type '{roomType.Name}' with base price ৳{roomType.BasePrice:N0}",
+            newValues: new { roomType.Name, roomType.BasePrice, roomType.DefaultCapacity }
+        );
+
         return CreatedAtAction(nameof(GetRoomTypeById), new { id = roomType.Id }, new RoomTypeDto(
             roomType.Id,
             roomType.Name,
@@ -220,6 +234,15 @@ public class RoomTypesController(ApplicationDbContext context) : ControllerBase
 
         await _context.SaveChangesAsync(cancellationToken);
 
+        await _auditService.LogAsync(
+            action: "UpdateRoomType",
+            category: "Rooms",
+            entityName: "RoomType",
+            entityId: id.ToString(),
+            details: $"Updated room type '{roomType.Name}' (Base Price: ৳{roomType.BasePrice:N0})",
+            newValues: new { roomType.Name, roomType.BasePrice, roomType.DefaultCapacity }
+        );
+
         var matching = await _context.Rooms
             .AsNoTracking()
             .Where(r => r.Category.ToLower() == trimmedName.ToLower())
@@ -272,6 +295,15 @@ public class RoomTypesController(ApplicationDbContext context) : ControllerBase
 
         _context.RoomTypes.Remove(roomType);
         await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "DeleteRoomType",
+            category: "Rooms",
+            entityName: "RoomType",
+            entityId: id.ToString(),
+            details: $"Deleted room type '{roomType.Name}'",
+            oldValues: new { roomType.Name, roomType.BasePrice }
+        );
 
         return NoContent();
     }

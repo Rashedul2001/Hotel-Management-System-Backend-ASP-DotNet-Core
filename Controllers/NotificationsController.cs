@@ -10,6 +10,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class NotificationsController(
     ApplicationDbContext context,
     UserManager<ApplicationUser> userManager) : ControllerBase
@@ -43,7 +44,6 @@ public class NotificationsController(
     }
 
     [HttpGet]
-    [AllowAnonymous]
     public async Task<IActionResult> GetNotifications(
         [FromQuery] string? role,
         [FromQuery] string? filter,
@@ -109,7 +109,6 @@ public class NotificationsController(
     }
 
     [HttpGet("unread-count")]
-    [AllowAnonymous]
     public async Task<IActionResult> GetUnreadCount(
         [FromQuery] string? role,
         CancellationToken cancellationToken)
@@ -142,7 +141,6 @@ public class NotificationsController(
     }
 
     [HttpPatch("{id:int}/read")]
-    [AllowAnonymous]
     public async Task<IActionResult> MarkAsRead(int id, CancellationToken cancellationToken)
     {
         var notif = await _context.Notifications.FirstOrDefaultAsync(n => n.Id == id, cancellationToken);
@@ -158,7 +156,6 @@ public class NotificationsController(
     }
 
     [HttpPatch("read-all")]
-    [AllowAnonymous]
     public async Task<IActionResult> MarkAllAsRead(CancellationToken cancellationToken)
     {
         var (userId, isStaff) = await GetCurrentUserInfoAsync();
@@ -195,7 +192,6 @@ public class NotificationsController(
     }
 
     [HttpDelete("{id:int}")]
-    [AllowAnonymous]
     public async Task<IActionResult> Delete(int id, CancellationToken cancellationToken)
     {
         var notif = await _context.Notifications.FirstOrDefaultAsync(n => n.Id == id, cancellationToken);
@@ -211,7 +207,6 @@ public class NotificationsController(
     }
 
     [HttpDelete("clear-all")]
-    [AllowAnonymous]
     public async Task<IActionResult> ClearAll(CancellationToken cancellationToken)
     {
         var (userId, isStaff) = await GetCurrentUserInfoAsync();

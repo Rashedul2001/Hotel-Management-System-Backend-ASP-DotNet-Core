@@ -10,12 +10,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class OffersController(
     ApplicationDbContext context,
-    ICloudinaryService cloudinaryService) : ControllerBase
+    ICloudinaryService cloudinaryService,
+    IAuditService auditService) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
+    private readonly IAuditService _auditService = auditService;
 
     private static readonly HashSet<string> AllowedImageTypes =
     [
@@ -225,6 +228,15 @@ public class OffersController(
                 .FirstOrDefaultAsync(cancellationToken);
         }
 
+        await _auditService.LogAsync(
+            action: "CreateOffer",
+            category: "Marketing",
+            entityName: "Offer",
+            entityId: offer.Id.ToString(),
+            details: $"Created promotional offer '{offer.Title}' ({offer.DiscountPercentage}% off)",
+            newValues: new { offer.Title, offer.DiscountPercentage, offer.Category, offer.RoomId, offer.ValidUntil }
+        );
+
         return CreatedAtAction(nameof(GetOfferById), new { id = offer.Id }, new OfferDto
         {
             Id = offer.Id,
@@ -315,6 +327,15 @@ public class OffersController(
                 .FirstOrDefaultAsync(cancellationToken);
         }
 
+        await _auditService.LogAsync(
+            action: "UpdateOffer",
+            category: "Marketing",
+            entityName: "Offer",
+            entityId: offer.Id.ToString(),
+            details: $"Updated offer '{offer.Title}'",
+            newValues: new { offer.Title, offer.DiscountPercentage, offer.Category, offer.RoomId, offer.ValidUntil }
+        );
+
         return Ok(new OfferDto
         {
             Id = offer.Id,
@@ -348,6 +369,15 @@ public class OffersController(
         offer.IsActive = req.IsActive ?? !offer.IsActive;
         await _context.SaveChangesAsync(cancellationToken);
 
+        await _auditService.LogAsync(
+            action: "ToggleOfferStatus",
+            category: "Marketing",
+            entityName: "Offer",
+            entityId: offer.Id.ToString(),
+            details: $"{(offer.IsActive ? "Activated" : "Deactivated")} offer '{offer.Title}'",
+            newValues: new { IsActive = offer.IsActive }
+        );
+
         return Ok(new { id = offer.Id, isActive = offer.IsActive });
     }
 
@@ -373,6 +403,15 @@ public class OffersController(
 
         _context.Offers.Remove(offer);
         await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "DeleteOffer",
+            category: "Marketing",
+            entityName: "Offer",
+            entityId: id.ToString(),
+            details: $"Deleted offer '{offer.Title}'",
+            oldValues: new { offer.Title, offer.DiscountPercentage }
+        );
 
         return NoContent();
     }

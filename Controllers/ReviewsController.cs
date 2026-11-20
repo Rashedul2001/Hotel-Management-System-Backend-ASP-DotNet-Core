@@ -4,6 +4,7 @@ using Hotel_Management_System_Backend_dotNet.Common.Constants;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -13,12 +14,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class ReviewsController(
     ApplicationDbContext context,
-    UserManager<ApplicationUser> userManager) : ControllerBase
+    UserManager<ApplicationUser> userManager,
+    IAuditService auditService) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly UserManager<ApplicationUser> _userManager = userManager;
+    private readonly IAuditService _auditService = auditService;
 
     [HttpGet("room/{roomId:guid}")]
     [AllowAnonymous]
@@ -184,6 +188,15 @@ public class ReviewsController(
 
         await _context.SaveChangesAsync(cancellationToken);
 
+        await _auditService.LogAsync(
+            action: "CreateReview",
+            category: "Reviews",
+            entityName: "Review",
+            entityId: review.Id.ToString(),
+            details: $"Submitted {review.Rating}-star review for room '{room.Name}'",
+            newValues: new { review.Rating, review.Comment, RoomId = room.Id, RoomName = room.Name }
+        );
+
         return StatusCode(StatusCodes.Status201Created, new ReviewDto
         {
             Id = review.Id,
@@ -243,6 +256,15 @@ public class ReviewsController(
             room.UpdatedAt = DateTime.UtcNow;
             await _context.SaveChangesAsync(cancellationToken);
         }
+
+        await _auditService.LogAsync(
+            action: "DeleteReview",
+            category: "Reviews",
+            entityName: "Review",
+            entityId: id.ToString(),
+            details: $"Deleted review #{id} for room {roomId}",
+            oldValues: new { review.Rating, review.Comment, RoomId = roomId }
+        );
 
         return NoContent();
     }

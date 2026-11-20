@@ -11,14 +11,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class ContactController(
     ApplicationDbContext context,
     IEmailService emailService,
-    UserManager<ApplicationUser> userManager) : ControllerBase
+    UserManager<ApplicationUser> userManager,
+    IAuditService auditService) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly IEmailService _emailService = emailService;
     private readonly UserManager<ApplicationUser> _userManager = userManager;
+    private readonly IAuditService _auditService = auditService;
 
     public class CreateContactRequest
     {
@@ -289,6 +292,15 @@ public class ContactController(
 
         await _context.SaveChangesAsync(cancellationToken);
 
+        await _auditService.LogAsync(
+            action: "ReplyContactMessage",
+            category: "Communications",
+            entityName: "ContactMessage",
+            entityId: contact.Id.ToString(),
+            details: $"Replied to guest inquiry #{contact.Id} from '{contact.FullName}' ({contact.Email}): '{contact.Subject}'",
+            newValues: new { contact.Subject, contact.ReplyMessage, contact.RepliedBy }
+        );
+
         return Ok(new
         {
             id = contact.Id,
@@ -315,6 +327,15 @@ public class ContactController(
 
         _context.ContactMessages.Remove(contact);
         await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "DeleteContactMessage",
+            category: "Communications",
+            entityName: "ContactMessage",
+            entityId: id.ToString(),
+            details: $"Deleted guest inquiry #{id} from '{contact.FullName}' ({contact.Email})",
+            oldValues: new { contact.FullName, contact.Email, contact.Subject }
+        );
 
         return Ok(new { id, message = "Inquiry deleted successfully." });
     }

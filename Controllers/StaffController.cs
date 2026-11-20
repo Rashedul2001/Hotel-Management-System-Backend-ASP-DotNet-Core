@@ -1,6 +1,8 @@
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Staff;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -8,9 +10,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 {
     [Route("api/staff")]
     [ApiController]
-    public class StaffController(ApplicationDbContext dbContext) : ControllerBase
+    [Authorize(Policy = "StaffAccess")]
+    public class StaffController(ApplicationDbContext dbContext, IAuditService auditService) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
+        private readonly IAuditService _auditService = auditService;
 
         // GET: api/staff
         [HttpGet]
@@ -189,6 +193,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
         // POST: api/staff
         [HttpPost]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> CreateStaff([FromBody] CreateOrUpdateStaffDto dto)
         {
             if (!ModelState.IsValid)
@@ -243,11 +248,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             _dbContext.StaffMembers.Add(staff);
             await _dbContext.SaveChangesAsync();
 
+            await _auditService.LogAsync(
+                action: "CreateStaff",
+                category: "Staff",
+                entityName: "StaffMember",
+                entityId: staff.Id,
+                details: $"Created staff member '{staff.FullName}' ({staff.StaffCode})",
+                newValues: new { staff.StaffCode, staff.FullName, staff.Email, staff.DepartmentId, staff.DesignationId, staff.Status }
+            );
+
             return CreatedAtAction(nameof(GetStaffById), new { id = staff.Id }, new { message = "Staff member created successfully.", id = staff.Id, staffCode = staff.StaffCode });
         }
 
         // PUT: api/staff/{id}
         [HttpPut("{id}")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> UpdateStaff(string id, [FromBody] CreateOrUpdateStaffDto dto)
         {
             if (!ModelState.IsValid)
@@ -275,6 +290,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
+            var oldValues = new { staff.StaffCode, staff.FullName, staff.Email, staff.DepartmentId, staff.DesignationId, staff.Status, staff.Shift, staff.Salary };
+
             staff.FirstName = dto.FirstName.Trim();
             staff.LastName = dto.LastName.Trim();
             staff.Email = dto.Email.Trim().ToLower();
@@ -295,11 +312,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync();
 
+            await _auditService.LogAsync(
+                action: "UpdateStaff",
+                category: "Staff",
+                entityName: "StaffMember",
+                entityId: id,
+                details: $"Updated staff member '{staff.FullName}' ({staff.StaffCode})",
+                oldValues: oldValues,
+                newValues: new { staff.StaffCode, staff.FullName, staff.Email, staff.DepartmentId, staff.DesignationId, staff.Status, staff.Shift, staff.Salary }
+            );
+
             return Ok(new { message = "Staff member updated successfully." });
         }
 
         // DELETE: api/staff/{id}
         [HttpDelete("{id}")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> DeleteStaff(string id)
         {
             var staff = await _dbContext.StaffMembers.FindAsync(id);
@@ -311,11 +339,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             _dbContext.StaffMembers.Remove(staff);
             await _dbContext.SaveChangesAsync();
 
+            await _auditService.LogAsync(
+                action: "DeleteStaff",
+                category: "Staff",
+                entityName: "StaffMember",
+                entityId: id,
+                details: $"Deleted staff member '{staff.FullName}' ({staff.StaffCode})",
+                oldValues: new { staff.StaffCode, staff.FullName, staff.Email }
+            );
+
             return Ok(new { message = $"Staff member '{staff.FullName}' deleted successfully." });
         }
 
         // PATCH: api/staff/{id}/status
         [HttpPatch("{id}/status")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> UpdateStatus(string id, [FromBody] UpdateStaffStatusDto dto)
         {
             var staff = await _dbContext.StaffMembers.FindAsync(id);
@@ -324,15 +362,27 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
             }
 
+            var oldStatus = staff.Status;
             staff.Status = dto.Status.Trim();
             staff.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync();
+
+            await _auditService.LogAsync(
+                action: "UpdateStaffStatus",
+                category: "Staff",
+                entityName: "StaffMember",
+                entityId: id,
+                details: $"Updated employment status for '{staff.FullName}' from {oldStatus} to {staff.Status}",
+                oldValues: new { Status = oldStatus },
+                newValues: new { Status = staff.Status }
+            );
 
             return Ok(new { message = $"Employment status updated to '{staff.Status}'.", status = staff.Status });
         }
 
         // PATCH: api/staff/{id}/shift
         [HttpPatch("{id}/shift")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> UpdateShift(string id, [FromBody] UpdateStaffShiftDto dto)
         {
             var staff = await _dbContext.StaffMembers.FindAsync(id);
@@ -341,15 +391,27 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
             }
 
+            var oldShift = staff.Shift;
             staff.Shift = dto.Shift.Trim();
             staff.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync();
+
+            await _auditService.LogAsync(
+                action: "UpdateStaffShift",
+                category: "Staff",
+                entityName: "StaffMember",
+                entityId: id,
+                details: $"Updated shift assignment for '{staff.FullName}' to '{staff.Shift}'",
+                oldValues: new { Shift = oldShift },
+                newValues: new { Shift = staff.Shift }
+            );
 
             return Ok(new { message = $"Shift assignment updated to '{staff.Shift}'.", shift = staff.Shift });
         }
 
         // POST: api/staff/{id}/link-user
         [HttpPost("{id}/link-user")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> LinkUser(string id, [FromBody] string? userId)
         {
             var staff = await _dbContext.StaffMembers.FindAsync(id);
@@ -358,6 +420,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
             }
 
+            var oldUserId = staff.UserId;
             if (!string.IsNullOrWhiteSpace(userId))
             {
                 var user = await _dbContext.Users.FindAsync(userId);
@@ -374,6 +437,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             staff.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync();
+
+            await _auditService.LogAsync(
+                action: "LinkStaffUser",
+                category: "Staff",
+                entityName: "StaffMember",
+                entityId: id,
+                details: $"Updated user account link for '{staff.FullName}'",
+                oldValues: new { UserId = oldUserId },
+                newValues: new { UserId = staff.UserId }
+            );
 
             return Ok(new { message = "User linkage updated successfully." });
         }

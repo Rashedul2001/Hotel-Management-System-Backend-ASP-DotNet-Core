@@ -23,10 +23,37 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<Designation> Designations { get; set; }
         public DbSet<StaffMember> StaffMembers { get; set; }
         public DbSet<RolePermission> RolePermissions { get; set; }
+        public DbSet<AuditLog> AuditLogs { get; set; }
+        public DbSet<SystemLog> SystemLogs { get; set; }
+        public DbSet<ClientErrorLog> ClientErrorLogs { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
             base.OnModelCreating(builder);
+
+            builder.Entity<AuditLog>(entity =>
+            {
+                entity.HasKey(a => a.Id);
+                entity.HasIndex(a => a.Timestamp);
+                entity.HasIndex(a => a.Category);
+                entity.HasIndex(a => a.Action);
+                entity.HasIndex(a => a.UserId);
+            });
+
+            builder.Entity<SystemLog>(entity =>
+            {
+                entity.HasKey(s => s.Id);
+                entity.HasIndex(s => s.Timestamp);
+                entity.HasIndex(s => s.LogLevel);
+                entity.HasIndex(s => s.SourceContext);
+            });
+
+            builder.Entity<ClientErrorLog>(entity =>
+            {
+                entity.HasKey(c => c.Id);
+                entity.HasIndex(c => c.Timestamp);
+                entity.HasIndex(c => c.Severity);
+            });
 
             builder.Entity<Department>(entity =>
             {

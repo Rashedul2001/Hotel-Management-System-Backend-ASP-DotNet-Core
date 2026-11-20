@@ -9,16 +9,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [AllowAnonymous]
     public class PaymentsController(
         ApplicationDbContext dbContext,
         ISSLCommerzService sslCommerzService,
         IConfiguration configuration,
+        IAuditService auditService,
         ILogger<PaymentsController> logger) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
         private readonly ISSLCommerzService _sslCommerzService = sslCommerzService;
         private readonly IConfiguration _configuration = configuration;
+        private readonly IAuditService _auditService = auditService;
         private readonly ILogger<PaymentsController> _logger = logger;
 
         private string GetFrontendBaseUrl()
@@ -30,6 +31,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // SSLCOMMERZ SUCCESS CALLBACK (BROWSER REDIRECT)
         // =========================================================
         [HttpPost("sslcommerz/success")]
+        [AllowAnonymous]
         public async Task<IActionResult> SslCommerzSuccess([FromForm] IFormCollection form)
         {
             var tranId = form["tran_id"].ToString();
@@ -89,6 +91,18 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync();
 
+            await _auditService.LogAsync(
+                action: "PaymentSuccess",
+                category: "Payments",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"SSLCommerz online payment succeeded for ৳{booking.TotalPrice:N0} (ValId: {valId})",
+                newValues: new { booking.TotalPrice, booking.PaymentMethod, valId, booking.Status },
+                actorEmail: booking.GuestEmail,
+                actorName: booking.GuestName,
+                actorId: booking.UserId
+            );
+
             _logger.LogInformation("Booking {BookingId} successfully confirmed after SSLCommerz payment.", booking.Id);
 
             return Redirect($"{GetFrontendBaseUrl()}/bookings/{booking.Id}?payment=success");
@@ -98,6 +112,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // SSLCOMMERZ FAIL CALLBACK
         // =========================================================
         [HttpPost("sslcommerz/fail")]
+        [AllowAnonymous]
         public async Task<IActionResult> SslCommerzFail([FromForm] IFormCollection form)
         {
             var tranId = form["tran_id"].ToString();
@@ -112,6 +127,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     booking.UpdatedAt = DateTime.UtcNow;
                     await _dbContext.SaveChangesAsync();
 
+                    await _auditService.LogAsync(
+                        action: "PaymentFailed",
+                        category: "Payments",
+                        entityName: "Booking",
+                        entityId: booking.Id.ToString(),
+                        details: $"SSLCommerz online payment failed for booking {booking.Id}",
+                        actorEmail: booking.GuestEmail,
+                        actorName: booking.GuestName,
+                        actorId: booking.UserId
+                    );
+
                     return Redirect($"{GetFrontendBaseUrl()}/checkout?room={booking.RoomId}&error=payment_failed");
                 }
             }
@@ -123,6 +149,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // SSLCOMMERZ CANCEL CALLBACK
         // =========================================================
         [HttpPost("sslcommerz/cancel")]
+        [AllowAnonymous]
         public async Task<IActionResult> SslCommerzCancel([FromForm] IFormCollection form)
         {
             var tranId = form["tran_id"].ToString();
@@ -137,6 +164,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     booking.UpdatedAt = DateTime.UtcNow;
                     await _dbContext.SaveChangesAsync();
 
+                    await _auditService.LogAsync(
+                        action: "PaymentCancelled",
+                        category: "Payments",
+                        entityName: "Booking",
+                        entityId: booking.Id.ToString(),
+                        details: $"SSLCommerz online payment was cancelled by guest for booking {booking.Id}",
+                        actorEmail: booking.GuestEmail,
+                        actorName: booking.GuestName,
+                        actorId: booking.UserId
+                    );
+
                     return Redirect($"{GetFrontendBaseUrl()}/rooms/{booking.RoomId}?status=payment_cancelled");
                 }
             }
@@ -148,6 +186,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // SSLCOMMERZ IPN (INSTANT PAYMENT NOTIFICATION)
         // =========================================================
         [HttpPost("sslcommerz/ipn")]
+        [AllowAnonymous]
         public async Task<IActionResult> SslCommerzIpn([FromForm] IFormCollection form)
         {
             var tranId = form["tran_id"].ToString();

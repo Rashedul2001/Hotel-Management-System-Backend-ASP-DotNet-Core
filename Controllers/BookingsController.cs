@@ -18,11 +18,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         ApplicationDbContext dbContext,
         UserManager<ApplicationUser> userManager,
         ISSLCommerzService sslCommerzService,
+        IAuditService auditService,
         ILogger<BookingsController> logger) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly ISSLCommerzService _sslCommerzService = sslCommerzService;
+        private readonly IAuditService _auditService = auditService;
         private readonly ILogger<BookingsController> _logger = logger;
 
         // =========================================================
@@ -229,6 +231,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var confirmationNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
 
+            await _auditService.LogAsync(
+                action: "CreateBooking",
+                category: "Reservations",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Guest booking initiated for {booking.GuestName} (Room #{room.RoomNumber}, ৳{booking.TotalPrice:N0})",
+                newValues: new { booking.GuestName, booking.RoomId, booking.TotalPrice, booking.CheckInDate, booking.CheckOutDate }
+            );
+
             return Ok(new BookingInitiateResponseDto
             {
                 BookingId = booking.Id,
@@ -243,7 +254,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // GET ALL RESERVATIONS (STAFF / FRONT DESK / PMS)
         // =========================================================
         [HttpGet]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<ActionResult<List<BookingResponseDto>>> GetReservations(
             [FromQuery] string? search,
             [FromQuery] string? status,
@@ -340,7 +351,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK SUMMARY (KPI COUNTERS FOR DASHBOARD & QUEUES)
         // =========================================================
         [HttpGet("front-desk-summary")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetFrontDeskSummary(CancellationToken cancellationToken)
         {
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -400,7 +411,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // CALENDAR TAPE CHART DATA
         // =========================================================
         [HttpGet("calendar")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetCalendarData(
             [FromQuery] int? year,
             [FromQuery] int? month,
@@ -480,7 +491,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CREATE WALK-IN / MANUAL RESERVATION
         // =========================================================
         [HttpPost("staff-create")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<ActionResult<BookingResponseDto>> StaffCreateBooking(
             [FromBody] StaffCreateBookingRequestDto dto,
             CancellationToken cancellationToken)
@@ -573,6 +584,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            await _auditService.LogAsync(
+                action: "StaffCreateReservation",
+                category: "Reservations",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Staff created reservation for {booking.GuestName} (Room #{room.RoomNumber}, {booking.CheckInDate} to {booking.CheckOutDate}, ৳{booking.TotalPrice:N0})",
+                newValues: new { booking.GuestName, booking.RoomId, booking.TotalPrice, booking.Status }
+            );
+
             return CreatedAtAction(nameof(GetBookingById), new { id = booking.Id }, MapToBookingResponse(booking));
         }
 
@@ -580,7 +600,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CHECK-IN GUEST
         // =========================================================
         [HttpPost("{id:guid}/check-in")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<ActionResult<BookingResponseDto>> CheckInGuest(Guid id, CancellationToken cancellationToken)
         {
             var booking = await _dbContext.Bookings
@@ -613,6 +633,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            await _auditService.LogAsync(
+                action: "CheckIn",
+                category: "FrontDesk",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Checked in guest {booking.GuestName} to Room #{booking.Room?.RoomNumber ?? 0}",
+                oldValues: new { Status = "Confirmed" },
+                newValues: new { Status = "CheckedIn", RoomStatus = "Occupied" }
+            );
+
             return Ok(MapToBookingResponse(booking));
         }
 
@@ -620,7 +650,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CHECK-OUT GUEST
         // =========================================================
         [HttpPost("{id:guid}/check-out")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<ActionResult<BookingResponseDto>> CheckOutGuest(Guid id, CancellationToken cancellationToken)
         {
             var booking = await _dbContext.Bookings
@@ -653,6 +683,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            await _auditService.LogAsync(
+                action: "CheckOut",
+                category: "FrontDesk",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Checked out guest {booking.GuestName} from Room #{booking.Room?.RoomNumber ?? 0}",
+                oldValues: new { Status = "CheckedIn" },
+                newValues: new { Status = "Completed", RoomStatus = "Cleaning" }
+            );
+
             return Ok(MapToBookingResponse(booking));
         }
 
@@ -660,7 +700,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: ROOM TRANSFER / REASSIGN ROOM
         // =========================================================
         [HttpPost("{id:guid}/reassign-room")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<ActionResult<BookingResponseDto>> ReassignRoom(
             Guid id,
             [FromBody] ReassignRoomRequestDto dto,
@@ -721,6 +761,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            await _auditService.LogAsync(
+                action: "RoomTransfer",
+                category: "FrontDesk",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Transferred guest {booking.GuestName} from Room #{oldRoom?.RoomNumber ?? 0} to Room #{newRoom.RoomNumber}",
+                oldValues: new { RoomId = oldRoom?.Id, RoomNumber = oldRoom?.RoomNumber },
+                newValues: new { RoomId = newRoom.Id, RoomNumber = newRoom.RoomNumber }
+            );
+
             return Ok(MapToBookingResponse(booking));
         }
 
@@ -728,7 +778,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: UPDATE STATUS (Confirmed, CheckedIn, Completed, Cancelled, NoShow)
         // =========================================================
         [HttpPatch("{id:guid}/status")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<ActionResult<BookingResponseDto>> UpdateBookingStatus(
             Guid id,
             [FromBody] UpdateBookingStatusRequestDto dto,
@@ -744,6 +794,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = "Reservation not found." });
             }
 
+            var oldStatus = booking.Status.ToString();
             var s = dto.Status.Trim().ToLowerInvariant();
             if (s == "confirmed")
             {
@@ -775,6 +826,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             booking.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            await _auditService.LogAsync(
+                action: "UpdateStatus",
+                category: "Reservations",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Updated status for {booking.GuestName} from {oldStatus} to {booking.Status}",
+                oldValues: new { Status = oldStatus },
+                newValues: new { Status = booking.Status.ToString() }
+            );
+
             return Ok(MapToBookingResponse(booking));
         }
 
@@ -782,7 +843,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: UPDATE DETAILS (Guest info, dates, notes)
         // =========================================================
         [HttpPatch("{id:guid}/details")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<ActionResult<BookingResponseDto>> UpdateBookingDetails(
             Guid id,
             [FromBody] UpdateBookingDetailsRequestDto dto,
@@ -830,6 +891,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             booking.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            await _auditService.LogAsync(
+                action: "UpdateDetails",
+                category: "Reservations",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Updated reservation details for {booking.GuestName}",
+                newValues: new { booking.GuestName, booking.GuestEmail, booking.GuestPhone, booking.CheckInDate, booking.CheckOutDate, booking.TotalPrice }
+            );
+
             return Ok(MapToBookingResponse(booking));
         }
 
@@ -837,7 +907,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK CASHIER: SETTLE FOLIO PAYMENT
         // =========================================================
         [HttpPost("{id:guid}/settle-payment")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<ActionResult<BookingResponseDto>> SettlePayment(
             Guid id,
             [FromBody] SettlePaymentRequestDto dto,
@@ -871,6 +941,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            await _auditService.LogAsync(
+                action: "PaymentSettled",
+                category: "Payments",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Cashier settled payment of ৳{booking.TotalPrice:N0} via {method} for {booking.GuestName} (Room #{booking.Room?.RoomNumber ?? 0})",
+                newValues: new { Amount = booking.TotalPrice, Method = method, TransactionId = booking.TransactionId }
+            );
+
             return Ok(MapToBookingResponse(booking));
         }
 
@@ -878,7 +957,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK CASHIER: TRANSACTIONS & REVENUE SUMMARY
         // =========================================================
         [HttpGet("cashier-transactions")]
-        [AllowAnonymous]
+        [Authorize(Policy = "StaffAccess")]
         public async Task<IActionResult> GetCashierTransactions(CancellationToken cancellationToken)
         {
             var today = DateTime.UtcNow.Date;
@@ -977,7 +1056,6 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // GET BOOKING BY ID
         // =========================================================
         [HttpGet("{id:guid}")]
-        [AllowAnonymous]
         public async Task<ActionResult<BookingResponseDto>> GetBookingById(
             Guid id,
             CancellationToken cancellationToken)
@@ -994,8 +1072,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             var user = await _userManager.GetUserAsync(User);
-            var isAdmin = user != null && (User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Staff));
-            if (user != null && !isAdmin && booking.UserId != user.Id)
+            if (user == null)
+            {
+                return Unauthorized();
+            }
+
+            var isAdmin = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Staff);
+            if (!isAdmin && booking.UserId != user.Id)
             {
                 return Forbid();
             }
@@ -1088,6 +1171,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var confirmationNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
 
+            await _auditService.LogAsync(
+                action: "ResumePayment",
+                category: "Payments",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Guest resumed payment for {booking.GuestName} (Room #{booking.Room?.RoomNumber ?? 0}, ৳{booking.TotalPrice:N0})",
+                newValues: new { booking.GuestName, booking.RoomId, booking.TotalPrice, booking.CheckInDate, booking.CheckOutDate }
+            );
+
             return Ok(new BookingInitiateResponseDto
             {
                 BookingId = booking.Id,
@@ -1129,9 +1221,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "Completed stays cannot be cancelled." });
             }
 
+            var oldStatus = booking.Status.ToString();
             booking.Status = BookingStatus.Cancelled;
             booking.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await _auditService.LogAsync(
+                action: "CancelBooking",
+                category: "Reservations",
+                entityName: "Booking",
+                entityId: booking.Id.ToString(),
+                details: $"Booking cancelled for {booking.GuestName}",
+                oldValues: new { Status = oldStatus },
+                newValues: new { Status = BookingStatus.Cancelled.ToString() }
+            );
 
             return Ok(new { message = "Booking cancelled successfully." });
         }

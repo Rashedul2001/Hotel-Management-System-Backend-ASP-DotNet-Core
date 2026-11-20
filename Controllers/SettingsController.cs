@@ -9,12 +9,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class SettingsController(
     ApplicationDbContext context,
-    ICloudinaryService cloudinaryService) : ControllerBase
+    ICloudinaryService cloudinaryService,
+    IAuditService auditService) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
+    private readonly IAuditService _auditService = auditService;
 
     private const string DefaultHeroImageUrl =
         "https://images.unsplash.com/photo-1600607687920-4e2a09cf159d?auto=format&fit=crop&w=2200&q=90";
@@ -146,6 +149,15 @@ public class SettingsController(
 
             await _context.SaveChangesAsync(cancellationToken);
 
+            await _auditService.LogAsync(
+                action: "UpdateHeroImage",
+                category: "SystemSettings",
+                entityName: "SystemSetting",
+                entityId: "HeroImage",
+                details: "Updated hero section image via Cloudinary upload",
+                newValues: new { ImageUrl = heroImageSetting.Value, PublicId = heroImageSetting.PublicId }
+            );
+
             return Ok(new
             {
                 imageUrl = heroImageSetting.Value,
@@ -183,6 +195,15 @@ public class SettingsController(
             }
 
             await _context.SaveChangesAsync(cancellationToken);
+
+            await _auditService.LogAsync(
+                action: "UpdateHeroImage",
+                category: "SystemSettings",
+                entityName: "SystemSetting",
+                entityId: "HeroImage",
+                details: "Updated hero section image via Cloudinary upload",
+                newValues: new { ImageUrl = heroImageSetting.Value, PublicId = heroImageSetting.PublicId }
+            );
 
             return Ok(new
             {
@@ -234,6 +255,14 @@ public class SettingsController(
         }
 
         await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "ResetHeroImage",
+            category: "SystemSettings",
+            entityName: "SystemSetting",
+            entityId: "HeroImage",
+            details: "Reset hero section image to default template"
+        );
 
         return Ok(new
         {
@@ -309,6 +338,15 @@ public class SettingsController(
         await SetSetting("Hotel_Currency", req.Currency);
 
         await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "UpdateHotelInfo",
+            category: "SystemSettings",
+            entityName: "SystemSetting",
+            entityId: "HotelInfo",
+            details: $"Updated hotel basic profile and settings (Name: {req.HotelName}, Phone: {req.Phone})"
+        );
+
         return Ok(new { message = "Hotel information updated successfully." });
     }
 }

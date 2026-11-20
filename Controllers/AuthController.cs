@@ -3,6 +3,7 @@ using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Auth;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Facebook;
 using Microsoft.AspNetCore.Authentication.Google;
@@ -20,11 +21,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         UserManager<ApplicationUser> userManager,
         SignInManager<ApplicationUser> signInManager,
         ApplicationDbContext dbContext,
+        IAuditService auditService,
         IConfiguration configuration) : ControllerBase
     {
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly SignInManager<ApplicationUser> _signInManager = signInManager;
         private readonly ApplicationDbContext _dbContext = dbContext;
+        private readonly IAuditService _auditService = auditService;
         private readonly IConfiguration _configuration = configuration;
 
 
@@ -128,6 +131,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await UpdateLastLoginAsync(user.Id);
 
+            await _auditService.LogAsync(
+                action: "Register",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"User '{user.FullName}' registered with email {user.Email}",
+                actorEmail: user.Email,
+                actorName: user.FullName,
+                actorId: user.Id
+            );
+
             return Ok(new
             {
                 message = "Registration successful.",
@@ -187,11 +201,33 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             {
                 await UpdateLastLoginAsync(user.Id);
 
+                await _auditService.LogAsync(
+                    action: "LoginSuccess",
+                    category: "Authentication",
+                    entityName: "ApplicationUser",
+                    entityId: user.Id,
+                    details: $"User '{user.FullName}' logged in successfully",
+                    actorEmail: user.Email,
+                    actorName: user.FullName,
+                    actorId: user.Id
+                );
+
                 return Ok(new
                 {
                     message = "Login successful."
                 });
             }
+
+            await _auditService.LogAsync(
+                action: "LoginFailed",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: user?.Id,
+                details: $"Failed login attempt for email {request.Email} (LockedOut: {result.IsLockedOut}, NotAllowed: {result.IsNotAllowed})",
+                actorEmail: request.Email,
+                actorName: user?.FullName ?? request.Email,
+                actorId: user?.Id
+            );
 
             if (result.IsLockedOut)
             {
@@ -610,7 +646,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {
+            var userEmail = User.FindFirstValue(ClaimTypes.Email) ?? User.Identity?.Name;
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
             await _signInManager.SignOutAsync();
+
+            await _auditService.LogAsync(
+                action: "Logout",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: userId,
+                details: $"User logged out",
+                actorEmail: userEmail,
+                actorId: userId
+            );
 
             return Ok(new
             {
@@ -689,6 +738,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 profile.UpdatedAt = DateTime.UtcNow;
                 await _dbContext.SaveChangesAsync();
             }
+
+            await _auditService.LogAsync(
+                action: hasPassword ? "ChangePassword" : "SetInitialPassword",
+                category: "Security",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"User '{user.FullName}' ({user.Email}) updated their account password",
+                actorEmail: user.Email,
+                actorName: user.FullName,
+                actorId: user.Id
+            );
 
             return Ok(new
             {

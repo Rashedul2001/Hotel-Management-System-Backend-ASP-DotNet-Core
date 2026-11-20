@@ -9,6 +9,7 @@ using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
 using Hotel_Management_System_Backend_dotNet.Services.Background;
 using Hotel_Management_System_Backend_dotNet.Services.Implementations;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
+using Hotel_Management_System_Backend_dotNet.Services.Logging;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Facebook;
 using Microsoft.AspNetCore.Authentication.Google;
@@ -16,8 +17,19 @@ using Microsoft.AspNetCore.Identity;
 using Hotel_Management_System_Backend_dotNet.Common.Converters;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Serilog;
+
+Log.Logger = new LoggerConfiguration()
+    .MinimumLevel.Information()
+    .MinimumLevel.Override("Microsoft", Serilog.Events.LogEventLevel.Warning)
+    .MinimumLevel.Override("Microsoft.Hosting.Lifetime", Serilog.Events.LogEventLevel.Information)
+    .Enrich.FromLogContext()
+    .WriteTo.Console()
+    .WriteTo.Sink(new PostgresSerilogSink())
+    .CreateLogger();
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Host.UseSerilog();
 
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
@@ -26,6 +38,7 @@ builder.Services.AddControllers()
         options.JsonSerializerOptions.Converters.Add(new NullableDateOnlyJsonConverter());
     });
 builder.Services.AddOpenApi();
+builder.Services.AddHttpContextAccessor();
 
 var connectionString = builder.Configuration.GetConnectionString("PostgreSql");
 
@@ -37,6 +50,7 @@ builder.Services.Configure<CloudinarySettings>(
 
 builder.Services.AddScoped<ICloudinaryService, CloudinaryService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
 
 builder.Services.Configure<SmtpSettings>(
     builder.Configuration.GetSection("SmtpSettings")
@@ -49,6 +63,8 @@ builder.Services.Configure<SSLCommerzSettings>(
 
 builder.Services.AddHttpClient<ISSLCommerzService, SSLCommerzService>();
 builder.Services.AddHostedService<BookingExpirationWorker>();
+builder.Services.AddHostedService<SystemLogWriterWorker>();
+builder.Services.AddHostedService<LogCleanupWorker>();
 
 // ---------------------------------------------------------
 // ASP.NET CORE IDENTITY
@@ -506,7 +522,7 @@ builder
     .AddPolicy("AdminOnly", policy => policy.RequireRole(Roles.SuperAdmin, Roles.Admin))
     .AddPolicy(
         "StaffAccess",
-        policy => policy.RequireRole(Roles.SuperAdmin, Roles.Admin, Roles.Staff)
+        policy => policy.RequireRole(Roles.SuperAdmin, Roles.Admin, Roles.Staff, "FrontDeskManager", "HousekeepingLead", "Accountant")
     );
 
 // ---------------------------------------------------------

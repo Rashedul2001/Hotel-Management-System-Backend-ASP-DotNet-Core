@@ -1,6 +1,8 @@
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Department;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -8,9 +10,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 {
     [Route("api/departments")]
     [ApiController]
-    public class DepartmentsController(ApplicationDbContext dbContext) : ControllerBase
+    [Authorize(Policy = "StaffAccess")]
+    public class DepartmentsController(ApplicationDbContext dbContext, IAuditService auditService) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
+        private readonly IAuditService _auditService = auditService;
 
         // GET: api/departments
         [HttpGet]
@@ -95,6 +99,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
         // POST: api/departments
         [HttpPost]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> CreateDepartment([FromBody] CreateOrUpdateDepartmentDto dto)
         {
             if (!ModelState.IsValid)
@@ -126,6 +131,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             _dbContext.Departments.Add(dept);
             await _dbContext.SaveChangesAsync();
 
+            await _auditService.LogAsync(
+                action: "CreateDepartment",
+                category: "Departments",
+                entityName: "Department",
+                entityId: dept.Id,
+                details: $"Created department '{dept.Name}' ({dept.Code})",
+                newValues: new { dept.Name, dept.Code, dept.Budget, dept.HeadOfDepartment, dept.IsActive }
+            );
+
             return CreatedAtAction(nameof(GetDepartmentById), new { id = dept.Id }, new DepartmentDto
             {
                 Id = dept.Id,
@@ -147,6 +161,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
         // PUT: api/departments/{id}
         [HttpPut("{id}")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> UpdateDepartment(string id, [FromBody] CreateOrUpdateDepartmentDto dto)
         {
             if (!ModelState.IsValid)
@@ -167,6 +182,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Conflict(new { message = $"Department code '{dto.Code}' is already in use by another department." });
             }
 
+            var oldValues = new { dept.Name, dept.Code, dept.Budget, dept.HeadOfDepartment, dept.IsActive };
+
             dept.Name = dto.Name.Trim();
             dept.Code = dto.Code.Trim().ToUpper();
             dept.Description = dto.Description?.Trim();
@@ -180,11 +197,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync();
 
+            await _auditService.LogAsync(
+                action: "UpdateDepartment",
+                category: "Departments",
+                entityName: "Department",
+                entityId: dept.Id,
+                details: $"Updated department '{dept.Name}' ({dept.Code})",
+                oldValues: oldValues,
+                newValues: new { dept.Name, dept.Code, dept.Budget, dept.HeadOfDepartment, dept.IsActive }
+            );
+
             return Ok(new { message = "Department updated successfully." });
         }
 
         // DELETE: api/departments/{id}
         [HttpDelete("{id}")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> DeleteDepartment(string id)
         {
             var dept = await _dbContext.Departments
@@ -217,6 +245,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             _dbContext.Departments.Remove(dept);
             await _dbContext.SaveChangesAsync();
+
+            await _auditService.LogAsync(
+                action: "DeleteDepartment",
+                category: "Departments",
+                entityName: "Department",
+                entityId: id,
+                details: $"Deleted department '{dept.Name}' ({dept.Code})",
+                oldValues: new { dept.Name, dept.Code }
+            );
 
             return Ok(new { message = $"Department '{dept.Name}' deleted successfully." });
         }
@@ -259,6 +296,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
         // POST: api/departments/designations
         [HttpPost("designations")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> CreateDesignation([FromBody] CreateOrUpdateDesignationDto dto)
         {
             if (!ModelState.IsValid)
@@ -279,11 +317,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             _dbContext.Designations.Add(designation);
             await _dbContext.SaveChangesAsync();
 
+            await _auditService.LogAsync(
+                action: "CreateDesignation",
+                category: "Departments",
+                entityName: "Designation",
+                entityId: designation.Id,
+                details: $"Created designation '{designation.Title}' (Base Salary: ৳{designation.BaseSalary})",
+                newValues: new { designation.Title, designation.DepartmentId, designation.Level, designation.BaseSalary }
+            );
+
             return Ok(new { message = "Designation created successfully.", id = designation.Id });
         }
 
         // PUT: api/departments/designations/{id}
         [HttpPut("designations/{id}")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> UpdateDesignation(string id, [FromBody] CreateOrUpdateDesignationDto dto)
         {
             if (!ModelState.IsValid)
@@ -297,6 +345,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"Designation with ID '{id}' was not found." });
             }
 
+            var oldValues = new { designation.Title, designation.DepartmentId, designation.Level, designation.BaseSalary };
+
             designation.Title = dto.Title.Trim();
             designation.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId;
             designation.Level = dto.Level?.Trim();
@@ -305,11 +355,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync();
 
+            await _auditService.LogAsync(
+                action: "UpdateDesignation",
+                category: "Departments",
+                entityName: "Designation",
+                entityId: id,
+                details: $"Updated designation '{designation.Title}'",
+                oldValues: oldValues,
+                newValues: new { designation.Title, designation.DepartmentId, designation.Level, designation.BaseSalary }
+            );
+
             return Ok(new { message = "Designation updated successfully." });
         }
 
         // DELETE: api/departments/designations/{id}
         [HttpDelete("designations/{id}")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> DeleteDesignation(string id)
         {
             var designation = await _dbContext.Designations.FindAsync(id);
@@ -327,6 +388,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             _dbContext.Designations.Remove(designation);
             await _dbContext.SaveChangesAsync();
+
+            await _auditService.LogAsync(
+                action: "DeleteDesignation",
+                category: "Departments",
+                entityName: "Designation",
+                entityId: id,
+                details: $"Deleted designation '{designation.Title}'",
+                oldValues: new { designation.Title, designation.DepartmentId }
+            );
 
             return Ok(new { message = "Designation deleted successfully." });
         }

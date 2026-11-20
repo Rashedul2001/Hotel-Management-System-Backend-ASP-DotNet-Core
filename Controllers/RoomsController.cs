@@ -16,10 +16,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 	[Authorize]
 	public class RoomsController(
 		ApplicationDbContext context,
-		ICloudinaryService cloudinaryService) : ControllerBase
+		ICloudinaryService cloudinaryService,
+		IAuditService auditService) : ControllerBase
 	{
 		private readonly ApplicationDbContext _context = context;
 		private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
+		private readonly IAuditService _auditService = auditService;
 
 		private const long MaxRoomImageSize = 10 * 1024 * 1024;
 
@@ -423,7 +425,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 		}
 
 		[HttpGet("summary-counts")]
-		[AllowAnonymous]
+		[Authorize(Policy = "StaffAccess")]
 		public async Task<ActionResult<RoomSummaryCountsDto>> GetSummaryCounts(CancellationToken cancellationToken)
 		{
 			var counts = await GetGlobalSummaryCountsAsync(cancellationToken);
@@ -560,6 +562,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 							.ToList()
 					})
 					.FirstAsync(cancellationToken);
+
+				await _auditService.LogAsync(
+					action: "CreateRoom",
+					category: "Rooms",
+					entityName: "Room",
+					entityId: room.Id.ToString(),
+					details: $"Created room #{room.RoomNumber} ({room.Name}) in category '{room.Category}' at ৳{room.Price:N0}/night",
+					newValues: new { room.RoomNumber, room.Name, room.Category, room.Price, room.Status }
+				);
 
 				return CreatedAtAction(nameof(GetRoomById), new { id = room.Id }, response);
 			}
@@ -760,6 +771,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					})
 					.FirstAsync(cancellationToken);
 
+				await _auditService.LogAsync(
+					action: "UpdateRoom",
+					category: "Rooms",
+					entityName: "Room",
+					entityId: room.Id.ToString(),
+					details: $"Updated room #{room.RoomNumber} ({room.Name})",
+					newValues: new { room.RoomNumber, room.Name, room.Category, room.Price, room.Status }
+				);
+
 				return Ok(response);
 			}
 			catch
@@ -798,10 +818,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return NotFound(new { message = "Room not found." });
 			}
 
+			var oldStatus = room.Status;
 			room.Status = dto.Status.Trim();
 			room.UpdatedAt = DateTime.UtcNow;
 
 			await _context.SaveChangesAsync(cancellationToken);
+
+			await _auditService.LogAsync(
+				action: "UpdateRoomStatus",
+				category: "Rooms",
+				entityName: "Room",
+				entityId: room.Id.ToString(),
+				details: $"Updated room #{room.RoomNumber} status from '{oldStatus}' to '{room.Status}'",
+				oldValues: new { Status = oldStatus },
+				newValues: new { Status = room.Status }
+			);
 
 			return Ok(new RoomResponseDto
 			{
@@ -863,10 +894,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return NotFound(new { message = "Room not found." });
 			}
 
+			var wasFeatured = room.IsFeatured;
 			room.IsFeatured = dto?.IsFeatured ?? !room.IsFeatured;
 			room.UpdatedAt = DateTime.UtcNow;
 
 			await _context.SaveChangesAsync(cancellationToken);
+
+			await _auditService.LogAsync(
+				action: "UpdateRoomFeatured",
+				category: "Rooms",
+				entityName: "Room",
+				entityId: room.Id.ToString(),
+				details: $"{(room.IsFeatured ? "Added" : "Removed")} room #{room.RoomNumber} to/from featured rooms",
+				oldValues: new { IsFeatured = wasFeatured },
+				newValues: new { IsFeatured = room.IsFeatured }
+			);
 
 			return Ok(new RoomResponseDto
 			{
@@ -929,10 +971,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return NotFound(new { message = "Room not found." });
 			}
 
+			var oldPrice = room.Price;
 			room.Price = dto.Price;
 			room.UpdatedAt = DateTime.UtcNow;
 
 			await _context.SaveChangesAsync(cancellationToken);
+
+			await _auditService.LogAsync(
+				action: "UpdateRoomPrice",
+				category: "Rooms",
+				entityName: "Room",
+				entityId: room.Id.ToString(),
+				details: $"Updated room #{room.RoomNumber} price from ৳{oldPrice:N0} to ৳{room.Price:N0}",
+				oldValues: new { Price = oldPrice },
+				newValues: new { Price = room.Price }
+			);
 
 			return Ok(new RoomResponseDto
 			{
@@ -1003,6 +1056,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			_context.Rooms.Remove(room);
 			await _context.SaveChangesAsync(cancellationToken);
 
+			await _auditService.LogAsync(
+				action: "DeleteRoom",
+				category: "Rooms",
+				entityName: "Room",
+				entityId: room.Id.ToString(),
+				details: $"Deleted room #{room.RoomNumber} ({room.Name})",
+				oldValues: new { room.RoomNumber, room.Name, room.Category, room.Price }
+			);
+
 			return NoContent();
 		}
 
@@ -1072,6 +1134,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			_context.RoomImages.Add(image);
 			await _context.SaveChangesAsync(cancellationToken);
 
+			await _auditService.LogAsync(
+				action: "AddRoomImage",
+				category: "Rooms",
+				entityName: "RoomImage",
+				entityId: image.Id.ToString(),
+				details: $"Added image for room #{room.RoomNumber}"
+			);
+
 			return CreatedAtAction(nameof(GetRoomImages), new { roomId }, new RoomImageDto
 			{
 				Id = image.Id,
@@ -1098,6 +1168,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
 			_context.RoomImages.Remove(image);
 			await _context.SaveChangesAsync(cancellationToken);
+
+			await _auditService.LogAsync(
+				action: "DeleteRoomImage",
+				category: "Rooms",
+				entityName: "RoomImage",
+				entityId: image.Id.ToString(),
+				details: $"Deleted image #{imageId} for room {roomId}"
+			);
 
 			return NoContent();
 		}

@@ -2,6 +2,8 @@ using Hotel_Management_System_Backend_dotNet.Common.Constants;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Role;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,14 +12,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 {
     [Route("api/roles")]
     [ApiController]
+    [Authorize(Policy = "AdminOnly")]
     public class RolesController(
         RoleManager<IdentityRole> roleManager,
         UserManager<ApplicationUser> userManager,
-        ApplicationDbContext dbContext) : ControllerBase
+        ApplicationDbContext dbContext,
+        IAuditService auditService) : ControllerBase
     {
         private readonly RoleManager<IdentityRole> _roleManager = roleManager;
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly ApplicationDbContext _dbContext = dbContext;
+        private readonly IAuditService _auditService = auditService;
 
         private static readonly HashSet<string> SystemRoles = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -99,6 +104,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 await _dbContext.SaveChangesAsync();
             }
 
+            await _auditService.LogAsync(
+                action: "CreateRole",
+                category: "Permissions",
+                entityName: "IdentityRole",
+                entityId: role.Id,
+                details: $"Created role '{roleName}' with {dto.Permissions?.Count ?? 0} permission(s)",
+                newValues: new { Name = roleName, Permissions = dto.Permissions }
+            );
+
             return Ok(new { message = "Role created successfully.", id = role.Id, name = roleName });
         }
 
@@ -145,6 +159,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     p.RoleName = newName;
                 }
                 await _dbContext.SaveChangesAsync();
+
+                await _auditService.LogAsync(
+                    action: "UpdateRole",
+                    category: "Permissions",
+                    entityName: "IdentityRole",
+                    entityId: id,
+                    details: $"Renamed role from '{oldName}' to '{newName}'",
+                    oldValues: new { Name = oldName },
+                    newValues: new { Name = newName }
+                );
             }
 
             return Ok(new { message = "Role updated successfully." });
@@ -182,6 +206,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             {
                 return BadRequest(new { message = "Failed to delete role.", errors = result.Errors.Select(e => e.Description) });
             }
+
+            await _auditService.LogAsync(
+                action: "DeleteRole",
+                category: "Permissions",
+                entityName: "IdentityRole",
+                entityId: id,
+                details: $"Deleted role '{roleName}'",
+                oldValues: new { Name = roleName }
+            );
 
             return Ok(new { message = $"Role '{roleName}' deleted successfully." });
         }
@@ -229,6 +262,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             await _dbContext.SaveChangesAsync();
+
+            await _auditService.LogAsync(
+                action: "UpdateRolePermissions",
+                category: "Permissions",
+                entityName: "RolePermission",
+                entityId: roleId,
+                details: $"Updated permissions for role '{roleName}' ({dto.Permissions?.Count ?? 0} active permissions)",
+                oldValues: new { Count = existing.Count },
+                newValues: new { Permissions = dto.Permissions }
+            );
 
             return Ok(new { message = $"Permissions updated for role '{roleName}'.", count = dto.Permissions?.Count ?? 0 });
         }
