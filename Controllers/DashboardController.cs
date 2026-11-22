@@ -22,11 +22,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // =========================================================
         [HttpGet("overview")]
         public async Task<ActionResult<DashboardOverviewResponseDto>> GetOverview(
+            [FromQuery] string? period,
             CancellationToken cancellationToken)
         {
             try
             {
-                var overview = await _dashboardService.GetDashboardOverviewAsync(User, cancellationToken);
+                var overview = await _dashboardService.GetDashboardOverviewAsync(User, period, cancellationToken);
                 return Ok(overview);
             }
             catch (Exception ex)

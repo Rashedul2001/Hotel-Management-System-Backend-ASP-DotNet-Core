@@ -44,6 +44,9 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 
 			// 12. Seed Roles and Role Permissions if none exist
 			await SeedRolePermissionsAsync(context, roleManager);
+
+			// 13. Seed Housekeeping Tasks, Maintenance Orders, Room Service & Inventory
+			await SeedDepartmentOperationalDataAsync(context);
 		}
 
 		public static async Task SeedRoomsAsync(ApplicationDbContext context)
@@ -200,16 +203,16 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 				await context.SaveChangesAsync();
 			}
 
-			if (currentRooms.Count >= 12)
+			if (currentRooms.Count >= 30)
 			{
 				return;
 			}
 
-			// Generate additional rooms if fewer than 12
+			// Generate additional rooms if fewer than 30
 			var bedTypes = new[] { "Single", "Double", "Queen", "King" };
 			var statuses = new[] { "Available", "Occupied", "Available", "Available", "Cleaning", "Maintenance" };
 			int counter = (currentRooms.Max(r => (int?)r.RoomNumber) ?? 100) + 1;
-			int toGenerate = 15 - currentRooms.Count;
+			int toGenerate = 30 - currentRooms.Count;
 
 			var faker = new Faker<Room>()
 				.RuleFor(r => r.Id, _ => Guid.NewGuid())
@@ -1280,6 +1283,298 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 			AddPerms("Accountant", accountantPermissions);
 
 			await context.RolePermissions.AddRangeAsync(rolePermissionsToSeed);
+			await context.SaveChangesAsync();
+		}
+
+		private static async Task SeedDepartmentOperationalDataAsync(ApplicationDbContext context)
+		{
+			var rooms = await context.Rooms.ToListAsync();
+			if (rooms.Count == 0) return;
+
+			// 1. Housekeeping Tasks
+			if (!await context.HousekeepingTasks.AnyAsync())
+			{
+				var room104 = rooms.FirstOrDefault(r => r.RoomNumber == 104) ?? rooms[0];
+				var room114 = rooms.FirstOrDefault(r => r.RoomNumber == 114) ?? rooms[Math.Min(1, rooms.Count - 1)];
+				var room102 = rooms.FirstOrDefault(r => r.RoomNumber == 102) ?? rooms[0];
+				var room106 = rooms.FirstOrDefault(r => r.RoomNumber == 106) ?? rooms[0];
+
+				var tasks = new List<HousekeepingTask>
+				{
+					new()
+					{
+						RoomId = room104.Id,
+						RoomNumber = room104.RoomNumber,
+						RoomCategory = room104.Category,
+						Priority = "Urgent",
+						Status = "Pending",
+						AssignedAttendant = "Fatema Begum",
+						DueTime = "14:30 (Today)",
+						IsOverdue = false,
+						CreatedAt = DateTime.UtcNow.AddHours(-2)
+					},
+					new()
+					{
+						RoomId = room114.Id,
+						RoomNumber = room114.RoomNumber,
+						RoomCategory = room114.Category,
+						Priority = "Normal",
+						Status = "InProgress",
+						AssignedAttendant = "Rina Akter",
+						DueTime = "15:00 (Today)",
+						IsOverdue = false,
+						CreatedAt = DateTime.UtcNow.AddHours(-1)
+					},
+					new()
+					{
+						RoomId = room102.Id,
+						RoomNumber = room102.RoomNumber,
+						RoomCategory = room102.Category,
+						Priority = "High",
+						Status = "Inspection",
+						AssignedAttendant = "Martha Stewart",
+						DueTime = "13:45 (Today)",
+						IsOverdue = false,
+						CreatedAt = DateTime.UtcNow.AddHours(-3)
+					},
+					new()
+					{
+						RoomId = room106.Id,
+						RoomNumber = room106.RoomNumber,
+						RoomCategory = room106.Category,
+						Priority = "Normal",
+						Status = "Clean",
+						AssignedAttendant = "Fatema Begum",
+						DueTime = "12:00",
+						IsOverdue = false,
+						CreatedAt = DateTime.UtcNow.AddHours(-6),
+						CompletedAt = DateTime.UtcNow.AddHours(-2)
+					}
+				};
+
+				await context.HousekeepingTasks.AddRangeAsync(tasks);
+			}
+
+			// 2. Maintenance Work Orders
+			if (!await context.MaintenanceWorkOrders.AnyAsync())
+			{
+				var room107 = rooms.FirstOrDefault(r => r.RoomNumber == 107);
+				var room115 = rooms.FirstOrDefault(r => r.RoomNumber == 115);
+
+				var workOrders = new List<MaintenanceWorkOrder>
+				{
+					new()
+					{
+						Title = "HVAC Thermostat Not Cooling",
+						Location = room107 != null ? $"Room {room107.RoomNumber}" : "Room 107",
+						RoomId = room107?.Id,
+						Severity = "High",
+						Status = "InProgress",
+						AssignedTechnician = "Zubair Hasan",
+						Description = "Guest reported temperature stuck at 26C. Sensor replacement in progress.",
+						ReportedAt = DateTime.UtcNow.AddHours(-4)
+					},
+					new()
+					{
+						Title = "Master Bath Pressure Valve Leaking",
+						Location = room115 != null ? $"Room {room115.RoomNumber}" : "Room 115",
+						RoomId = room115?.Id,
+						Severity = "Critical",
+						Status = "PendingParts",
+						AssignedTechnician = "Kamal Uddin",
+						Description = "Main supply shut off. High pressure brass valve ordered from central inventory.",
+						ReportedAt = DateTime.UtcNow.AddHours(-8)
+					},
+					new()
+					{
+						Title = "Replace Emergency Exit Corridor Lamp",
+						Location = "2nd Floor Corridor East",
+						Severity = "Low",
+						Status = "Open",
+						AssignedTechnician = "Zubair Hasan",
+						Description = "LED emergency lamp flickering periodically.",
+						ReportedAt = DateTime.UtcNow.AddDays(-1)
+					},
+					new()
+					{
+						Title = "Automatic Faucet Sensor Recalibration",
+						Location = "Main Lobby Restroom",
+						Severity = "Medium",
+						Status = "Resolved",
+						AssignedTechnician = "Kamal Uddin",
+						Description = "Recalibrated proximity threshold. Operational verified.",
+						ReportedAt = DateTime.UtcNow.AddDays(-1),
+						ResolvedAt = DateTime.UtcNow.AddHours(-5)
+					}
+				};
+
+				await context.MaintenanceWorkOrders.AddRangeAsync(workOrders);
+			}
+
+			// 3. Room Service & Dining Orders
+			if (!await context.RoomServiceOrders.AnyAsync())
+			{
+				var orders = new List<RoomServiceOrder>
+				{
+					new()
+					{
+						OrderNumber = "ORD-1041",
+						Destination = "Room 101",
+						ItemsSummary = "Club Sandwich, Fresh Mango Juice, French Fries",
+						TotalAmount = 1850m,
+						Status = "Delivered",
+						PaymentStatus = "RoomCharge",
+						OrderTime = DateTime.UtcNow.AddHours(-2),
+						DeliveredAt = DateTime.UtcNow.AddHours(-1)
+					},
+					new()
+					{
+						OrderNumber = "ORD-1042",
+						Destination = "Room 109",
+						ItemsSummary = "Grilled Norwegian Salmon, Asparagus, Sparkling Water",
+						TotalAmount = 4200m,
+						Status = "InPreparation",
+						PaymentStatus = "RoomCharge",
+						OrderTime = DateTime.UtcNow.AddMinutes(-30)
+					},
+					new()
+					{
+						OrderNumber = "ORD-1043",
+						Destination = "Room 101",
+						ItemsSummary = "Artisanal Coffee & Belgian Chocolate Lava Cake",
+						TotalAmount = 950m,
+						Status = "Pending",
+						PaymentStatus = "RoomCharge",
+						OrderTime = DateTime.UtcNow.AddMinutes(-10)
+					}
+				};
+
+				await context.RoomServiceOrders.AddRangeAsync(orders);
+			}
+
+			// 4. Inventory Items
+			if (!await context.InventoryItems.AnyAsync())
+			{
+				var inventory = new List<InventoryItem>
+				{
+					new()
+					{
+						ItemName = "Luxury Egyptian Cotton Bath Towels",
+						Category = "Linens",
+						CurrentStock = 18,
+						ReorderThreshold = 25,
+						UnitOfMeasure = "Sets"
+					},
+					new()
+					{
+						ItemName = "Botanical Shampoo & Body Wash (300ml)",
+						Category = "Housekeeping Supplies",
+						CurrentStock = 8,
+						ReorderThreshold = 40,
+						UnitOfMeasure = "Bottles"
+					},
+					new()
+					{
+						ItemName = "Lavazza Espresso Blend (1kg)",
+						Category = "Food & Beverage",
+						CurrentStock = 0,
+						ReorderThreshold = 10,
+						UnitOfMeasure = "Bags"
+					},
+					new()
+					{
+						ItemName = "King Bed Fine Percale Sheets",
+						Category = "Linens",
+						CurrentStock = 45,
+						ReorderThreshold = 30,
+						UnitOfMeasure = "Sets"
+					},
+					new()
+					{
+						ItemName = "Sparkling Spring Water Glass (750ml)",
+						Category = "Food & Beverage",
+						CurrentStock = 120,
+						ReorderThreshold = 50,
+						UnitOfMeasure = "Bottles"
+					},
+					new()
+					{
+						ItemName = "Hospital Grade Sanitizer (5L)",
+						Category = "Housekeeping Supplies",
+						CurrentStock = 15,
+						ReorderThreshold = 10,
+						UnitOfMeasure = "Cans"
+					}
+				};
+
+				await context.InventoryItems.AddRangeAsync(inventory);
+			}
+
+			// 5. Initial Audit Logs if few exist
+			if (await context.AuditLogs.CountAsync() < 6)
+			{
+				var initialLogs = new List<AuditLog>
+				{
+					new()
+					{
+						Action = "Check-In Completed",
+						Category = "FrontDesk",
+						EntityName = "Booking",
+						EntityId = "VEL-101",
+						UserName = "Eleanor Vance",
+						UserEmail = "eleanor.vance@velora.com",
+						Details = "Guest MD Rashedul Hasan completed check-in for Executive Sanctuary Room 101.",
+						Timestamp = DateTime.UtcNow.AddHours(-2)
+					},
+					new()
+					{
+						Action = "Room Status Changed",
+						Category = "Rooms",
+						EntityName = "Room",
+						EntityId = "104",
+						UserName = "Fatema Begum",
+						UserEmail = "fatema.begum@velora.com",
+						Details = "Room 104 moved to Cleaning priority queue following guest departure.",
+						Timestamp = DateTime.UtcNow.AddHours(-3)
+					},
+					new()
+					{
+						Action = "Maintenance Work Order Logged",
+						Category = "Maintenance",
+						EntityName = "MaintenanceWorkOrder",
+						EntityId = "115",
+						UserName = "Zubair Hasan",
+						UserEmail = "zubair.hasan@velora.com",
+						Details = "Critical leak reported on Room 115 master bathroom high-pressure line.",
+						Timestamp = DateTime.UtcNow.AddHours(-4)
+					},
+					new()
+					{
+						Action = "Dining Order Created",
+						Category = "RoomService",
+						EntityName = "RoomServiceOrder",
+						EntityId = "ORD-1042",
+						UserName = "Chef Anton Rossi",
+						UserEmail = "anton.rossi@velora.com",
+						Details = "Room service kitchen started preparation for Grilled Salmon destination Room 109.",
+						Timestamp = DateTime.UtcNow.AddMinutes(-30)
+					},
+					new()
+					{
+						Action = "Payment Captured",
+						Category = "Payments",
+						EntityName = "Booking",
+						EntityId = "SSL-98421",
+						UserName = "System Gateway",
+						UserEmail = "gateway@sslcommerz.com",
+						Details = "Automated SSLCommerz verification successful for Booking ref 1167eed4.",
+						Timestamp = DateTime.UtcNow.AddHours(-5)
+					}
+				};
+
+				await context.AuditLogs.AddRangeAsync(initialLogs);
+			}
+
 			await context.SaveChangesAsync();
 		}
 	}

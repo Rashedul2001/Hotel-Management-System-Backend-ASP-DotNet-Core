@@ -6,6 +6,7 @@ using Hotel_Management_System_Backend_dotNet.Data.MockData;
 using Hotel_Management_System_Backend_dotNet.Data.Seeds;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Hubs;
 using Hotel_Management_System_Backend_dotNet.Services.Background;
 using Hotel_Management_System_Backend_dotNet.Services.Implementations;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
@@ -39,6 +40,7 @@ builder.Services.AddControllers()
     });
 builder.Services.AddOpenApi();
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddSignalR();
 
 var connectionString = builder.Configuration.GetConnectionString("PostgreSql");
 
@@ -613,6 +615,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHub<DashboardHub>("/hubs/dashboard").RequireCors("NextJsFrontend");
 
 app.MapIdentityApi<ApplicationUser>();
 

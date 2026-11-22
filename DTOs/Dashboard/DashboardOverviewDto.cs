@@ -12,6 +12,10 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
         public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
         public DateTime LocalHotelTime { get; set; } = DateTime.UtcNow.AddHours(6);
         public string CurrentDateFormatted { get; set; } = string.Empty;
+        public string Period { get; set; } = "today"; // "today" | "week" | "month"
+        public string PeriodTitlePrefix { get; set; } = "Today's";
+        public string ComparisonPeriodLabel { get; set; } = "vs yesterday";
+        public string PeriodSubtitle { get; set; } = string.Empty;
 
         public UserContextDto UserContext { get; set; } = new();
         public HotelOverviewKpisDto Kpis { get; set; } = new();
@@ -82,6 +86,10 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
 
         // 8. Revenue Per Available Room (RevPAR)
         public decimal? RevPar { get; set; }
+
+        public string PeriodTitlePrefix { get; set; } = "Today's";
+        public string ComparisonPeriodLabel { get; set; } = "vs yesterday";
+        public string PeriodSubtitle { get; set; } = string.Empty;
 
         public bool CanViewFinancials { get; set; }
     }

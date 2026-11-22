@@ -4,9 +4,11 @@ using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Room;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Hubs;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hotel_Management_System_Backend_dotNet.Controllers
@@ -17,11 +19,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 	public class RoomsController(
 		ApplicationDbContext context,
 		ICloudinaryService cloudinaryService,
-		IAuditService auditService) : ControllerBase
+		IAuditService auditService,
+		IHubContext<DashboardHub> hubContext) : ControllerBase
 	{
 		private readonly ApplicationDbContext _context = context;
 		private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
 		private readonly IAuditService _auditService = auditService;
+		private readonly IHubContext<DashboardHub> _hubContext = hubContext;
 
 		private const long MaxRoomImageSize = 10 * 1024 * 1024;
 
@@ -833,6 +837,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				oldValues: new { Status = oldStatus },
 				newValues: new { Status = room.Status }
 			);
+
+			await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync(
+				"DashboardUpdated",
+				new { type = "room_status", roomId = room.Id, roomNumber = room.RoomNumber, newStatus = room.Status },
+				cancellationToken);
 
 			return Ok(new RoomResponseDto
 			{

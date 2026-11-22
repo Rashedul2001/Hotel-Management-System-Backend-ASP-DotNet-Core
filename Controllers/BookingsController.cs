@@ -3,10 +3,12 @@ using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Booking;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Hubs;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hotel_Management_System_Backend_dotNet.Controllers
@@ -19,12 +21,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         UserManager<ApplicationUser> userManager,
         ISSLCommerzService sslCommerzService,
         IAuditService auditService,
+        IHubContext<DashboardHub> hubContext,
         ILogger<BookingsController> logger) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly ISSLCommerzService _sslCommerzService = sslCommerzService;
         private readonly IAuditService _auditService = auditService;
+        private readonly IHubContext<DashboardHub> _hubContext = hubContext;
         private readonly ILogger<BookingsController> _logger = logger;
 
         // =========================================================
@@ -643,6 +647,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 newValues: new { Status = "CheckedIn", RoomStatus = "Occupied" }
             );
 
+            await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync(
+                "DashboardUpdated",
+                new { type = "checkin", bookingId = booking.Id, guestName = booking.GuestName },
+                cancellationToken);
+
             return Ok(MapToBookingResponse(booking));
         }
 
@@ -692,6 +701,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 oldValues: new { Status = "CheckedIn" },
                 newValues: new { Status = "Completed", RoomStatus = "Cleaning" }
             );
+
+            await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync(
+                "DashboardUpdated",
+                new { type = "checkout", bookingId = booking.Id, guestName = booking.GuestName },
+                cancellationToken);
 
             return Ok(MapToBookingResponse(booking));
         }

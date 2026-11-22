@@ -7,6 +7,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Interfaces
     {
         Task<DashboardOverviewResponseDto> GetDashboardOverviewAsync(
             ClaimsPrincipal userPrincipal,
+            string? period = null,
             CancellationToken cancellationToken = default);
     }
 }
