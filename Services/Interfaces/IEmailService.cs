@@ -8,6 +8,11 @@ public interface IEmailService
         string htmlBody,
         CancellationToken cancellationToken = default);
 
+    Task SendVerificationCodeAsync(
+        string toEmail,
+        string code,
+        CancellationToken cancellationToken = default);
+
     Task SendContactConfirmationAsync(
         string toEmail,
         string guestName,

@@ -56,6 +56,35 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         [MaxLength(500)]
         public string? AccessibilityNeeds { get; set; }
 
+        // Loved / Favorite Rooms (Stored as serialized JSON array of Room IDs)
+        [Column(TypeName = "text")]
+        public string? FavoriteRoomIds { get; set; }
+
+        public List<string> GetFavoriteRoomIds()
+        {
+            if (string.IsNullOrWhiteSpace(FavoriteRoomIds))
+                return [];
+            try
+            {
+                return System.Text.Json.JsonSerializer.Deserialize<List<string>>(FavoriteRoomIds) ?? [];
+            }
+            catch
+            {
+                return [];
+            }
+        }
+
+        public void SetFavoriteRoomIds(IEnumerable<string> ids)
+        {
+            var cleaned = ids
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Select(id => id.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            FavoriteRoomIds = System.Text.Json.JsonSerializer.Serialize(cleaned);
+        }
+
         // Loyalty Details
         [MaxLength(50)]
         public string LoyaltyTier { get; set; } = "Guest";

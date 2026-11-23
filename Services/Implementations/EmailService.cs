@@ -1,5 +1,6 @@
-using System.Net;
-using System.Net.Mail;
+using MailKit.Net.Smtp;
+using MailKit.Security;
+using MimeKit;
 using Hotel_Management_System_Backend_dotNet.Data.Configurations;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.Extensions.Options;
@@ -13,10 +14,88 @@ public sealed class EmailService : IEmailService
 
     public EmailService(
         IOptions<SmtpSettings> options,
+        IConfiguration config,
         ILogger<EmailService> logger)
     {
         _settings = options.Value ?? new SmtpSettings();
+
+        // Also allow configuration from "EmailSettings" section (Gmail App Password, Brevo, Resend, etc.)
+        var emailSection = config.GetSection("EmailSettings");
+        if (emailSection.Exists())
+        {
+            if (!string.IsNullOrWhiteSpace(emailSection["SmtpServer"]))
+                _settings.Server = emailSection["SmtpServer"]!;
+            if (int.TryParse(emailSection["Port"], out var port))
+                _settings.Port = port;
+            if (!string.IsNullOrWhiteSpace(emailSection["SenderName"]))
+                _settings.SenderName = emailSection["SenderName"]!;
+            if (!string.IsNullOrWhiteSpace(emailSection["SenderEmail"]))
+                _settings.SenderEmail = emailSection["SenderEmail"]!;
+            if (!string.IsNullOrWhiteSpace(emailSection["Password"]))
+                _settings.Password = emailSection["Password"]!;
+            if (!string.IsNullOrWhiteSpace(emailSection["Username"]))
+                _settings.Username = emailSection["Username"]!;
+            else if (!string.IsNullOrWhiteSpace(emailSection["SenderEmail"]))
+                _settings.Username = emailSection["SenderEmail"]!;
+        }
+
+        if (string.IsNullOrWhiteSpace(_settings.Username) && !string.IsNullOrWhiteSpace(_settings.SenderEmail))
+        {
+            _settings.Username = _settings.SenderEmail;
+        }
+
         _logger = logger;
+    }
+
+    public async Task SendVerificationCodeAsync(
+        string toEmail,
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        var htmlBody = $@"
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset=""utf-8"">
+  <title>Verification Code - Hotel Velora</title>
+  <style>
+    body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; color: #0f172a; margin: 0; padding: 32px 16px; }}
+    .card {{ max-width: 520px; margin: 0 auto; background: #ffffff; border-radius: 16px; border: 1px solid #e2e8f0; overflow: hidden; box-shadow: 0 4px 16px rgba(0,0,0,0.06); }}
+    .header {{ background: #0f172a; color: #ffffff; padding: 28px 24px; text-align: center; }}
+    .header h1 {{ margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.5px; }}
+    .header p {{ margin: 4px 0 0; font-size: 11px; color: #94a3b8; text-transform: uppercase; letter-spacing: 2px; }}
+    .content {{ padding: 32px 28px; text-align: center; }}
+    .code-box {{ background: #f0fdf4; border: 1.5px solid #86efac; border-radius: 12px; padding: 18px 24px; margin: 24px 0; display: inline-block; }}
+    .code {{ font-family: monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #0f766e; margin: 0; }}
+    .note {{ font-size: 13px; color: #64748b; line-height: 1.5; margin-top: 16px; }}
+    .footer {{ background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px; font-size: 11px; text-align: center; color: #94a3b8; }}
+  </style>
+</head>
+<body>
+  <div class=""card"">
+    <div class=""header"">
+      <h1>Hotel Velora & Suites</h1>
+      <p>Account Security & Verification</p>
+    </div>
+    <div class=""content"">
+      <h2 style=""font-size: 18px; color: #0f172a; margin: 0 0 8px;"">Verify Your Email Address</h2>
+      <p style=""font-size: 14px; color: #475569; margin: 0;"">Please use the 6-digit verification code below to verify your email address:</p>
+      
+      <div class=""code-box"">
+        <div class=""code"">{code}</div>
+      </div>
+      
+      <p class=""note"">This code expires in 10 minutes. If you did not request this verification, you can safely ignore this email.</p>
+    </div>
+    <div class=""footer"">
+      Sobujbag, Savar Bus Stand, Savar, Dhaka, Bangladesh<br>
+      © 2026 Hotel Velora & Suites. All rights reserved.
+    </div>
+  </div>
+</body>
+</html>";
+
+        await SendEmailAsync(toEmail, "Your Hotel Velora Verification Code", htmlBody, cancellationToken);
     }
 
     public async Task SendEmailAsync(
@@ -37,39 +116,43 @@ public sealed class EmailService : IEmailService
 
         if (!hasCredentials)
         {
-            _logger.LogInformation(
-                "[EmailService (Dev Mode)] Email to {ToEmail} skipped SMTP delivery. Subject: {Subject}\nBody snippet: {Snippet}",
-                toEmail,
-                subject,
-                htmlBody.Length > 180 ? htmlBody[..180] + "..." : htmlBody);
-            return;
+            var msg = $"[EmailService] Cannot send email to '{toEmail}'. SMTP server, username, or password is not configured. Please configure 'EmailSettings' or 'SmtpSettings' in appsettings.json with valid SMTP credentials (e.g. Gmail 16-character App Password or Brevo/Resend).";
+            _logger.LogError(msg);
+            throw new InvalidOperationException("Email delivery is not configured. Please add valid SMTP credentials (e.g. Gmail App Password or Brevo/Resend API key) to appsettings.json.");
         }
 
         try
         {
-            using var mailMessage = new MailMessage
+            var email = new MimeMessage();
+            email.From.Add(new MailboxAddress(_settings.SenderName, _settings.SenderEmail));
+            email.To.Add(MailboxAddress.Parse(toEmail));
+            email.Subject = subject;
+            email.Body = new TextPart(MimeKit.Text.TextFormat.Html)
             {
-                From = new MailAddress(_settings.SenderEmail, _settings.SenderName),
-                Subject = subject,
-                Body = htmlBody,
-                IsBodyHtml = true
+                Text = htmlBody
             };
 
-            mailMessage.To.Add(toEmail);
+            using var smtp = new SmtpClient();
 
-            using var smtpClient = new SmtpClient(_settings.Server, _settings.Port)
-            {
-                Credentials = new NetworkCredential(_settings.Username, _settings.Password),
-                EnableSsl = _settings.EnableSsl,
-                Timeout = 10000 // 10 seconds
-            };
+            // Choose SecureSocketOptions based on port
+            var secureOption = _settings.Port == 465
+                ? SecureSocketOptions.SslOnConnect
+                : (_settings.Port == 587 ? SecureSocketOptions.StartTls : SecureSocketOptions.Auto);
 
-            await smtpClient.SendMailAsync(mailMessage, cancellationToken);
-            _logger.LogInformation("[EmailService] Successfully sent email to {ToEmail} with subject '{Subject}'", toEmail, subject);
+            await smtp.ConnectAsync(_settings.Server, _settings.Port, secureOption, cancellationToken);
+
+            var authUser = !string.IsNullOrWhiteSpace(_settings.Username) ? _settings.Username : _settings.SenderEmail;
+            await smtp.AuthenticateAsync(authUser, _settings.Password, cancellationToken);
+
+            await smtp.SendAsync(email, cancellationToken);
+            await smtp.DisconnectAsync(true, cancellationToken);
+
+            _logger.LogInformation("[EmailService] Successfully sent email to {ToEmail} with subject '{Subject}' via MailKit", toEmail, subject);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "[EmailService] Failed to deliver email to {ToEmail} via SMTP: {Message}", toEmail, ex.Message);
+            _logger.LogError(ex, "[EmailService] Failed to deliver email to {ToEmail} via MailKit: {Message}", toEmail, ex.Message);
+            throw;
         }
     }
 

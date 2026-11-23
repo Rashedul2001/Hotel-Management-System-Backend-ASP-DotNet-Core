@@ -30,6 +30,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Profile
         public string? PreferredFloor { get; set; }
         public string? SmokingPreference { get; set; }
         public string? AccessibilityNeeds { get; set; }
+        public List<string> FavoriteRoomIds { get; set; } = [];
 
         public string LoyaltyTier { get; set; } = "Guest";
         public int LoyaltyPoints { get; set; }

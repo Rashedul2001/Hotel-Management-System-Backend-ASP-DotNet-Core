@@ -30,6 +30,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<MaintenanceWorkOrder> MaintenanceWorkOrders { get; set; }
         public DbSet<RoomServiceOrder> RoomServiceOrders { get; set; }
         public DbSet<InventoryItem> InventoryItems { get; set; }
+        public DbSet<FoodItem> FoodItems { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {

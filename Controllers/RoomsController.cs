@@ -138,13 +138,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					room.Category == parameters.Category);
 			}
 
-			if (!string.IsNullOrWhiteSpace(parameters.Status) && !string.Equals(parameters.Status, "All", StringComparison.OrdinalIgnoreCase))
+			if (isAdmin && !string.IsNullOrWhiteSpace(parameters.Status) && !string.Equals(parameters.Status, "All", StringComparison.OrdinalIgnoreCase))
 			{
 				query = query.Where(room =>
 					room.Status == parameters.Status);
 			}
-			else if (!isAdmin)
-			{
+			else			{
 				// Public requests exclude rooms that have Maintenance or Blocked status
 				query = query.Where(room =>
 					room.Status != Statuses.Maintenance && room.Status != Statuses.Blocked);
@@ -426,6 +425,143 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			};
 
 			return Ok(roomResponse);
+		}
+
+		[HttpGet("{id:guid}/availability")]
+		[AllowAnonymous]
+		public async Task<IActionResult> CheckRoomAvailability(
+			Guid id,
+			[FromQuery] DateTime? checkInDate,
+			[FromQuery] DateTime? checkOutDate,
+			CancellationToken cancellationToken)
+		{
+			var room = await _context.Rooms
+				.Include(r => r.Images)
+				.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+
+			if (room == null)
+			{
+				return NotFound(new { message = "Room not found." });
+			}
+
+			if (!checkInDate.HasValue || !checkOutDate.HasValue)
+			{
+				return BadRequest(new { message = "Both check-in and check-out dates are required." });
+			}
+
+			var checkIn = DateOnly.FromDateTime(checkInDate.Value);
+			var checkOut = DateOnly.FromDateTime(checkOutDate.Value);
+
+			if (checkOut <= checkIn)
+			{
+				return BadRequest(new { message = "Check-out date must be after check-in date." });
+			}
+
+			var now = DateTime.UtcNow;
+
+			var isAvailableStatus = room.Status == Statuses.Available || (room.Status != Statuses.Maintenance && room.Status != Statuses.Blocked);
+
+			var hasConflict = await _context.Bookings.AnyAsync(b =>
+				b.RoomId == id &&
+				checkIn < b.CheckOutDate &&
+				checkOut > b.CheckInDate &&
+				(
+					b.Status == BookingStatus.Confirmed ||
+					b.Status == BookingStatus.CheckedIn ||
+					(b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > now)
+				), cancellationToken);
+
+			if (isAvailableStatus && !hasConflict)
+			{
+				return Ok(new
+				{
+					isAvailable = true,
+					message = "Room is available for the selected dates."
+				});
+			}
+
+			// Room is not available - find 3 or 4 alternative available rooms of same category or room type
+			var conflictingRoomIds = await _context.Bookings
+				.Where(b =>
+					checkIn < b.CheckOutDate &&
+					checkOut > b.CheckInDate &&
+					(
+						b.Status == BookingStatus.Confirmed ||
+						b.Status == BookingStatus.CheckedIn ||
+						(b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > now)
+					))
+				.Select(b => b.RoomId)
+				.Distinct()
+				.ToListAsync(cancellationToken);
+
+			var alternativesQuery = _context.Rooms
+				.Include(r => r.Images)
+				.Include(r => r.Amenities)
+				.Where(r => r.Id != id &&
+							r.Status != Statuses.Maintenance &&
+							r.Status != Statuses.Blocked &&
+							!conflictingRoomIds.Contains(r.Id));
+
+			var alternatives = await alternativesQuery
+				.Where(r => r.Category == room.Category)
+				.OrderByDescending(r => r.AverageRating)
+				.Take(4)
+				.Select(r => new RoomResponseDto
+				{
+					Id = r.Id,
+					Name = r.Name,
+					Category = r.Category,
+					Status = r.Status,
+					IsFeatured = r.IsFeatured,
+					Price = (int)r.Price,
+					Capacity = r.Capacity,
+					BedCount = r.BedCount,
+					BedType = r.BedType,
+					Size = r.Size,
+					Description = r.Description,
+					AverageRating = r.AverageRating,
+					TotalReviews = r.TotalReviews,
+					Images = r.Images.Select(i => new RoomImageDto { Id = i.Id, ImageUrl = i.ImageUrl, PublicId = i.PublicId }).ToList(),
+					Amenities = r.Amenities.Select(a => new AmenityDto { Id = a.Id, Name = a.Name }).ToList()
+				})
+				.ToListAsync(cancellationToken);
+
+			if (alternatives.Count < 3)
+			{
+				var existingAltIds = alternatives.Select(a => a.Id).ToList();
+				var more = await alternativesQuery
+					.Where(r => !existingAltIds.Contains(r.Id))
+					.OrderByDescending(r => r.AverageRating)
+					.Take(4 - alternatives.Count)
+					.Select(r => new RoomResponseDto
+					{
+						Id = r.Id,
+						Name = r.Name,
+						Category = r.Category,
+						Status = r.Status,
+						IsFeatured = r.IsFeatured,
+						Price = (int)r.Price,
+						Capacity = r.Capacity,
+						BedCount = r.BedCount,
+						BedType = r.BedType,
+						Size = r.Size,
+						Description = r.Description,
+						AverageRating = r.AverageRating,
+						TotalReviews = r.TotalReviews,
+						Images = r.Images.Select(i => new RoomImageDto { Id = i.Id, ImageUrl = i.ImageUrl, PublicId = i.PublicId }).ToList(),
+						Amenities = r.Amenities.Select(a => new AmenityDto { Id = a.Id, Name = a.Name }).ToList()
+					})
+					.ToListAsync(cancellationToken);
+
+				alternatives.AddRange(more);
+			}
+
+			return Ok(new
+			{
+				isAvailable = false,
+				message = $"'{room.Name}' is not available between {checkIn:dd MMM yyyy} and {checkOut:dd MMM yyyy}. We recommend adjusting your dates or reserving one of these delightful rooms in the same category:",
+				alternativeRooms = alternatives
+			});
 		}
 
 		[HttpGet("summary-counts")]

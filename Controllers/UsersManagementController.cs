@@ -102,6 +102,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     LinkedStaffCode = linkedStaff?.StaffCode,
                     DesignationTitle = linkedStaff?.Designation?.Title,
                     IsActive = !isLockedOut,
+                    PhoneNumberConfirmed = user.PhoneNumberConfirmed,
+                    EmailConfirmed = user.EmailConfirmed,
+                    TwoFactorEnabled = user.TwoFactorEnabled,
                     LastLoginAt = user.Profile?.LastLoginAt,
                     CreatedAt = user.CreatedAt
                 });
@@ -154,6 +157,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 LinkedStaffCode = linkedStaff?.StaffCode,
                 DesignationTitle = linkedStaff?.Designation?.Title,
                 IsActive = !isLockedOut,
+                PhoneNumberConfirmed = user.PhoneNumberConfirmed,
+                EmailConfirmed = user.EmailConfirmed,
+                TwoFactorEnabled = user.TwoFactorEnabled,
                 LastLoginAt = user.Profile?.LastLoginAt,
                 CreatedAt = user.CreatedAt
             });
@@ -457,6 +463,43 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             );
 
             return Ok(new { message = dto.IsActive ? "User activated." : "User suspended.", isActive = dto.IsActive });
+        }
+
+        public sealed class VerifyPhoneRequestDto
+        {
+            public bool? Verified { get; set; }
+        }
+
+        // POST: api/users-management/{id}/verify-phone
+        [HttpPost("{id}/verify-phone")]
+        public async Task<IActionResult> VerifyPhone(string id, [FromBody] VerifyPhoneRequestDto? req)
+        {
+            var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == id);
+            if (user == null)
+            {
+                return NotFound(new { message = $"User with ID '{id}' was not found." });
+            }
+
+            var nextState = req?.Verified ?? !user.PhoneNumberConfirmed;
+            user.PhoneNumberConfirmed = nextState;
+            await _userManager.UpdateAsync(user);
+
+            await _auditService.LogAsync(
+                action: "ManualPhoneVerification",
+                category: "UsersManagement",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"Staff manually marked phone number for {user.Email} as {(nextState ? "Verified" : "Unverified")} after phone confirmation.",
+                newValues: new { PhoneNumberConfirmed = nextState }
+            );
+
+            return Ok(new
+            {
+                success = true,
+                id = user.Id,
+                phoneNumberConfirmed = user.PhoneNumberConfirmed,
+                message = $"Phone number for {user.FullName} marked as {(nextState ? "Verified" : "Unverified")}."
+            });
         }
 
         // DELETE: api/users-management/{id}

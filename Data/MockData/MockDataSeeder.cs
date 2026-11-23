@@ -1412,6 +1412,147 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 			}
 
 			// 3. Room Service & Dining Orders
+			if (!await context.FoodItems.AnyAsync())
+			{
+				var foodItems = new List<FoodItem>
+				{
+					new()
+					{
+						Name = "Continental Sunrise Breakfast",
+						Description = "Freshly baked croissants, seasonal fruits, organic eggs your way, artisan butter, preserves, and freshly squeezed orange juice.",
+						Category = "Breakfast",
+						Price = 1200m,
+						ImageUrl = "https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = false,
+						IsSpicy = false,
+						PreparationTimeMinutes = 20
+					},
+					new()
+					{
+						Name = "Belgian Waffles & Wild Berries",
+						Description = "Fluffy golden Belgian waffles served with organic maple syrup, whipped Madagascar vanilla cream, and handpicked wild forest berries.",
+						Category = "Breakfast",
+						Price = 850m,
+						ImageUrl = "https://images.unsplash.com/photo-1562376552-0d160a2f238d?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = true,
+						IsSpicy = false,
+						PreparationTimeMinutes = 15
+					},
+					new()
+					{
+						Name = "Prime Wagyu Beef Burger",
+						Description = "Chargrilled 200g Australian Wagyu patty, aged cheddar, caramelised onions, brioche bun, and house secret truffle aioli. Served with crispy french fries.",
+						Category = "Main Courses",
+						Price = 1650m,
+						ImageUrl = "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = false,
+						IsSpicy = false,
+						PreparationTimeMinutes = 25
+					},
+					new()
+					{
+						Name = "Pan-Seared Norwegian Salmon",
+						Description = "Crispy skin salmon fillet glazed with lemon-dill butter, served over creamy saffron risotto and grilled young asparagus.",
+						Category = "Main Courses",
+						Price = 2400m,
+						ImageUrl = "https://images.unsplash.com/photo-1467003909585-2f8a72700288?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = false,
+						IsSpicy = false,
+						PreparationTimeMinutes = 30
+					},
+					new()
+					{
+						Name = "Truffle Tagliatelle Pasta",
+						Description = "Fresh handmade ribbons of egg tagliatelle tossed in black winter truffle butter, wild forest mushrooms, and 24-month Parmigiano-Reggiano.",
+						Category = "Main Courses",
+						Price = 1800m,
+						ImageUrl = "https://images.unsplash.com/photo-1551183053-bf91a1d81141?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = true,
+						IsSpicy = false,
+						PreparationTimeMinutes = 20
+					},
+					new()
+					{
+						Name = "Spicy Thai Basil Chicken with Jasmine Rice",
+						Description = "Minced chicken wok-fried with fiery bird's eye chilies, holy basil, garlic, and savory oyster sauce, topped with a crispy fried egg.",
+						Category = "Main Courses",
+						Price = 1400m,
+						ImageUrl = "https://images.unsplash.com/photo-1562967914-608f82629710?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = false,
+						IsSpicy = true,
+						PreparationTimeMinutes = 20
+					},
+					new()
+					{
+						Name = "Parmesan Truffle Fries",
+						Description = "Twice-cooked hand-cut Idaho potatoes tossed in white truffle oil, rosemary sea salt, and aged grated parmesan. Served with garlic herb dip.",
+						Category = "Snacks",
+						Price = 650m,
+						ImageUrl = "https://images.unsplash.com/photo-1573080496219-bb080dd4f877?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = true,
+						IsSpicy = false,
+						PreparationTimeMinutes = 15
+					},
+					new()
+					{
+						Name = "Crispy Buffalo Wings & Ranch",
+						Description = "Crispy jumbo chicken wings glazed in spicy tangy cayenne buffalo sauce, paired with cooling house-made herb ranch and celery sticks.",
+						Category = "Snacks",
+						Price = 950m,
+						ImageUrl = "https://images.unsplash.com/photo-1567620832903-9fc6debc209f?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = false,
+						IsSpicy = true,
+						PreparationTimeMinutes = 20
+					},
+					new()
+					{
+						Name = "Belgian Molten Chocolate Lava Cake",
+						Description = "Decadent dark chocolate molten soufflé with a liquid chocolate core, paired with Madagascan vanilla bean gelato and raspberry coulis.",
+						Category = "Desserts",
+						Price = 750m,
+						ImageUrl = "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = true,
+						IsSpicy = false,
+						PreparationTimeMinutes = 15
+					},
+					new()
+					{
+						Name = "Fresh Mango & Mint Smoothie",
+						Description = "Blended fresh ripe Rajshahi mangoes, organic Greek yogurt, touch of clover honey, and chilled garden spearmint.",
+						Category = "Beverages",
+						Price = 450m,
+						ImageUrl = "https://images.unsplash.com/photo-1546173159-315724a31696?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = true,
+						IsSpicy = false,
+						PreparationTimeMinutes = 10
+					},
+					new()
+					{
+						Name = "Artisanal Pour-Over Coffee",
+						Description = "Single-origin Ethiopian Yirgacheffe freshly ground and hand-poured through Chemex. Vibrant floral notes with citrus undertones.",
+						Category = "Beverages",
+						Price = 350m,
+						ImageUrl = "https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=800&q=80",
+						IsAvailable = true,
+						IsVegetarian = true,
+						IsSpicy = false,
+						PreparationTimeMinutes = 10
+					}
+				};
+
+				await context.FoodItems.AddRangeAsync(foodItems);
+			}
+
 			if (!await context.RoomServiceOrders.AnyAsync())
 			{
 				var orders = new List<RoomServiceOrder>

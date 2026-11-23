@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Hotel_Management_System_Backend_dotNet.Controllers
 {
@@ -22,13 +23,19 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         SignInManager<ApplicationUser> signInManager,
         ApplicationDbContext dbContext,
         IAuditService auditService,
-        IConfiguration configuration) : ControllerBase
+        IConfiguration configuration,
+        IMemoryCache cache,
+        IEmailService emailService,
+        ILogger<AuthController> logger) : ControllerBase
     {
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly SignInManager<ApplicationUser> _signInManager = signInManager;
         private readonly ApplicationDbContext _dbContext = dbContext;
         private readonly IAuditService _auditService = auditService;
         private readonly IConfiguration _configuration = configuration;
+        private readonly IMemoryCache _cache = cache;
+        private readonly IEmailService _emailService = emailService;
+        private readonly ILogger<AuthController> _logger = logger;
 
 
         // ---------------------------------------------------------
@@ -197,6 +204,46 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 lockoutOnFailure: true
             );
 
+            if (result.RequiresTwoFactor)
+            {
+                var twoFactorCode = Random.Shared.Next(100000, 999999).ToString();
+                var cacheKey = $"login_2fa_{user.Id}";
+                _cache.Set(cacheKey, twoFactorCode, TimeSpan.FromMinutes(10));
+
+                try
+                {
+                    await _emailService.SendVerificationCodeAsync(user.Email!, twoFactorCode);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to send 2FA email via MailKit to {Email}", user.Email);
+                    return StatusCode(500, new
+                    {
+                        message = "Two-factor verification code could not be sent. Please ensure SMTP credentials are configured in appsettings.json."
+                    });
+                }
+
+                await _auditService.LogAsync(
+                    action: "LoginRequires2FA",
+                    category: "Authentication",
+                    entityName: "ApplicationUser",
+                    entityId: user.Id,
+                    details: $"Two-factor challenge issued for user '{user.FullName}'",
+                    actorEmail: user.Email,
+                    actorName: user.FullName,
+                    actorId: user.Id
+                );
+
+                return Ok(new
+                {
+                    requiresTwoFactor = true,
+                    userId = user.Id,
+                    email = user.Email,
+                    maskedEmail = MaskEmail(user.Email),
+                    message = "Two-factor authentication code sent to your email."
+                });
+            }
+
             if (result.Succeeded)
             {
                 await UpdateLastLoginAsync(user.Id);
@@ -249,6 +296,111 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             {
                 message = "Invalid email or password."
             });
+        }
+
+        public sealed class TwoFactorLoginRequestDto
+        {
+            public string UserId { get; set; } = string.Empty;
+            public string Code { get; set; } = string.Empty;
+            public bool RememberMe { get; set; }
+        }
+
+        [HttpPost("login-2fa")]
+        public async Task<IActionResult> TwoFactorLogin([FromBody] TwoFactorLoginRequestDto request)
+        {
+            if (request is null || string.IsNullOrWhiteSpace(request.UserId) || string.IsNullOrWhiteSpace(request.Code))
+            {
+                return BadRequest(new { message = "User ID and 6-digit verification code are required." });
+            }
+
+            var user = await _userManager.FindByIdAsync(request.UserId);
+            if (user is null)
+            {
+                return Unauthorized(new { message = "Invalid login session." });
+            }
+
+            var cacheKey = $"login_2fa_{user.Id}";
+            if (!_cache.TryGetValue(cacheKey, out string? expectedCode) || expectedCode != request.Code.Trim())
+            {
+                return BadRequest(new { message = "Invalid or expired two-factor code. Please try again." });
+            }
+
+            // Sign in the user with cookies
+            await _signInManager.SignInAsync(user, isPersistent: request.RememberMe);
+            _cache.Remove(cacheKey);
+
+            await UpdateLastLoginAsync(user.Id);
+
+            await _auditService.LogAsync(
+                action: "Login2FASuccess",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"User '{user.FullName}' completed two-factor sign in",
+                actorEmail: user.Email,
+                actorName: user.FullName,
+                actorId: user.Id
+            );
+
+            return Ok(new
+            {
+                message = "Two-factor sign in successful.",
+                succeeded = true
+            });
+        }
+
+        public sealed class ResendTwoFactorRequestDto
+        {
+            public string UserId { get; set; } = string.Empty;
+        }
+
+        [HttpPost("resend-2fa")]
+        public async Task<IActionResult> ResendTwoFactorCode([FromBody] ResendTwoFactorRequestDto request)
+        {
+            if (request is null || string.IsNullOrWhiteSpace(request.UserId))
+            {
+                return BadRequest(new { message = "User ID is required." });
+            }
+
+            var user = await _userManager.FindByIdAsync(request.UserId);
+            if (user is null)
+            {
+                return Unauthorized(new { message = "Invalid user session." });
+            }
+
+            var twoFactorCode = Random.Shared.Next(100000, 999999).ToString();
+            var cacheKey = $"login_2fa_{user.Id}";
+            _cache.Set(cacheKey, twoFactorCode, TimeSpan.FromMinutes(10));
+
+            try
+            {
+                await _emailService.SendVerificationCodeAsync(user.Email!, twoFactorCode);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to send new 2FA email via MailKit to {Email}", user.Email);
+                return StatusCode(500, new
+                {
+                    message = "Failed to send new verification code. Please check SMTP configuration in appsettings.json."
+                });
+            }
+
+            return Ok(new
+            {
+                success = true,
+                message = "New two-factor verification code sent to your email."
+            });
+        }
+
+        private static string MaskEmail(string? email)
+        {
+            if (string.IsNullOrWhiteSpace(email)) return string.Empty;
+            var parts = email.Split('@');
+            if (parts.Length != 2) return email;
+            var name = parts[0];
+            var domain = parts[1];
+            var maskedName = name.Length <= 2 ? name + "***" : $"{name[0]}***{name[^1]}";
+            return $"{maskedName}@{domain}";
         }
         // ---------------------------------------------------------
         // START EXTERNAL LOGIN
@@ -365,6 +517,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             if (user is not null)
             {
+                var isGoogle = provider.Equals("Google", StringComparison.OrdinalIgnoreCase);
+                var emailMatches = !string.IsNullOrWhiteSpace(email) && string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase);
+                if ((isGoogle || emailMatches) && !user.EmailConfirmed)
+                {
+                    user.EmailConfirmed = true;
+                    await _userManager.UpdateAsync(user);
+                }
+
                 await _signInManager.SignInAsync(
                     user,
                     isPersistent: rememberMe
@@ -456,6 +616,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 )
                 {
                     user.FullName = fullName;
+                    profileChanged = true;
+                }
+
+                var isGoogle = provider.Equals("Google", StringComparison.OrdinalIgnoreCase);
+                var emailMatches = !string.IsNullOrWhiteSpace(email) && string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase);
+                if ((isGoogle || emailMatches) && !user.EmailConfirmed)
+                {
+                    user.EmailConfirmed = true;
                     profileChanged = true;
                 }
 

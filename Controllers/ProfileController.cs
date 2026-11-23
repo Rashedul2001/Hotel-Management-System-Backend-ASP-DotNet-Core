@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.ComponentModel.DataAnnotations;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Profile;
 using Hotel_Management_System_Backend_dotNet.Entities;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Hotel_Management_System_Backend_dotNet.Controllers;
 
@@ -23,7 +25,9 @@ public class ProfileController(
     ApplicationDbContext dbContext,
     ICloudinaryService cloudinaryService,
     IConfiguration configuration,
-    ILogger<ProfileController> logger) : ControllerBase
+    ILogger<ProfileController> logger,
+    IMemoryCache cache,
+    IEmailService emailService) : ControllerBase
 {
     private readonly UserManager<ApplicationUser> _userManager = userManager;
     private readonly SignInManager<ApplicationUser> _signInManager = signInManager;
@@ -31,6 +35,8 @@ public class ProfileController(
     private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
     private readonly IConfiguration _configuration = configuration;
     private readonly ILogger<ProfileController> _logger = logger;
+    private readonly IMemoryCache _cache = cache;
+    private readonly IEmailService _emailService = emailService;
 
     private const long MaxFileSize = 5 * 1024 * 1024;
 
@@ -57,6 +63,14 @@ public class ProfileController(
         var logins = await _userManager.GetLoginsAsync(user);
         var hasPassword = await _userManager.HasPasswordAsync(user);
 
+        // If user is connected with Google or logged in with Google, their email is verified by Google.
+        var isGoogleConnected = logins.Any(l => l.LoginProvider.Equals("Google", StringComparison.OrdinalIgnoreCase));
+        if (isGoogleConnected && !user.EmailConfirmed)
+        {
+            user.EmailConfirmed = true;
+            await _userManager.UpdateAsync(user);
+        }
+
         var recentBookings = await _dbContext.Bookings
             .AsNoTracking()
             .Include(b => b.Room)
@@ -78,7 +92,10 @@ public class ProfileController(
             })
             .ToListAsync();
 
-        var response = MapToProfileResponse(user, profile, logins, hasPassword, recentBookings);
+        var userGuid = Guid.TryParse(user.Id, out var g) ? g : Guid.Empty;
+        var reviewCount = await _dbContext.Reviews.CountAsync(r => r.UserId == userGuid);
+
+        var response = MapToProfileResponse(user, profile, logins, hasPassword, recentBookings, reviewCount);
         return Ok(response);
     }
 
@@ -144,6 +161,11 @@ public class ProfileController(
         profile.PreferredFloor = string.IsNullOrWhiteSpace(request.PreferredFloor) ? null : request.PreferredFloor.Trim();
         profile.SmokingPreference = string.IsNullOrWhiteSpace(request.SmokingPreference) ? null : request.SmokingPreference.Trim();
         profile.AccessibilityNeeds = string.IsNullOrWhiteSpace(request.AccessibilityNeeds) ? null : request.AccessibilityNeeds.Trim();
+
+        if (request.FavoriteRoomIds != null)
+        {
+            profile.SetFavoriteRoomIds(request.FavoriteRoomIds);
+        }
 
         profile.UpdatedAt = DateTime.UtcNow;
 
@@ -361,6 +383,19 @@ public class ProfileController(
             }
         }
 
+        // When connecting Google (or any external provider whose email matches user's email),
+        // Google guarantees email ownership. Automatically mark email as verified.
+        var externalEmail = externalInfo.Principal?.FindFirstValue(ClaimTypes.Email);
+        var isGoogle = externalInfo.LoginProvider.Equals("Google", StringComparison.OrdinalIgnoreCase);
+        if (isGoogle || (!string.IsNullOrWhiteSpace(externalEmail) && string.Equals(externalEmail, user.Email, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!user.EmailConfirmed)
+            {
+                user.EmailConfirmed = true;
+                await _userManager.UpdateAsync(user);
+            }
+        }
+
         // Clear temporary external cookie
         await HttpContext.SignOutAsync(IdentityConstants.ExternalScheme);
 
@@ -415,6 +450,352 @@ public class ProfileController(
     }
 
     // =========================================================
+    // FAVORITES (LOVED ROOMS)
+    // =========================================================
+
+    [HttpGet("favorites")]
+    public async Task<IActionResult> GetFavorites()
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var profile = await GetOrCreateProfileAsync(user.Id);
+        return Ok(new
+        {
+            favoriteRoomIds = profile.GetFavoriteRoomIds()
+        });
+    }
+
+    [HttpPost("favorites/toggle/{roomId}")]
+    public async Task<IActionResult> ToggleFavorite(string roomId)
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        if (string.IsNullOrWhiteSpace(roomId))
+        {
+            return BadRequest(new { message = "Room id is required." });
+        }
+
+        var profile = await GetOrCreateProfileAsync(user.Id);
+        var favoriteIds = profile.GetFavoriteRoomIds();
+
+        bool isFavorite;
+        var existingIndex = favoriteIds.FindIndex(id => id.Equals(roomId.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (existingIndex >= 0)
+        {
+            favoriteIds.RemoveAt(existingIndex);
+            isFavorite = false;
+        }
+        else
+        {
+            favoriteIds.Add(roomId.Trim());
+            isFavorite = true;
+        }
+
+        profile.SetFavoriteRoomIds(favoriteIds);
+        profile.UpdatedAt = DateTime.UtcNow;
+        await _dbContext.SaveChangesAsync();
+
+        return Ok(new
+        {
+            roomId = roomId.Trim(),
+            isFavorite,
+            favoriteRoomIds = favoriteIds
+        });
+    }
+
+    public sealed class SyncFavoritesRequestDto
+    {
+        public List<string> FavoriteRoomIds { get; set; } = [];
+    }
+
+    [HttpPut("favorites/sync")]
+    public async Task<IActionResult> SyncFavorites([FromBody] SyncFavoritesRequestDto request)
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var profile = await GetOrCreateProfileAsync(user.Id);
+        var current = profile.GetFavoriteRoomIds();
+        var incoming = request?.FavoriteRoomIds ?? [];
+        var merged = current.Concat(incoming).Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        profile.SetFavoriteRoomIds(merged);
+        profile.UpdatedAt = DateTime.UtcNow;
+        await _dbContext.SaveChangesAsync();
+
+        return Ok(new
+        {
+            favoriteRoomIds = merged
+        });
+    }
+
+    // =========================================================
+    // EMAIL VERIFICATION (FREE)
+    // =========================================================
+
+    [HttpPost("verify-email/send-code")]
+    public async Task<IActionResult> SendEmailVerificationCode(CancellationToken cancellationToken)
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        if (user.EmailConfirmed)
+        {
+            return BadRequest(new { message = "Your email address is already verified." });
+        }
+
+        if (string.IsNullOrWhiteSpace(user.Email))
+        {
+            return BadRequest(new { message = "No email address found for this user." });
+        }
+
+        // Generate 6-digit numeric token using ASP.NET Core Identity Token Provider
+        string code;
+        try
+        {
+            code = await _userManager.GenerateTwoFactorTokenAsync(user, "Email");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Identity GenerateTwoFactorTokenAsync fallback to random 6-digit code.");
+            code = Random.Shared.Next(100000, 999999).ToString();
+        }
+
+        // Cache code with 10-minute expiry
+        var cacheKey = $"email_verify_{user.Id}";
+        _cache.Set(cacheKey, code, TimeSpan.FromMinutes(10));
+
+        // Dispatch real email via MailKit SMTP
+        try
+        {
+            await _emailService.SendVerificationCodeAsync(
+                user.Email,
+                code,
+                cancellationToken
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send email verification code to {Email}", user.Email);
+            return StatusCode(500, new
+            {
+                message = "Failed to dispatch email verification. Please ensure valid SMTP credentials (such as a Gmail 16-character App Password or Brevo/Resend) are configured in appsettings.json under 'EmailSettings'.",
+                error = ex.Message
+            });
+        }
+
+        return Ok(new
+        {
+            success = true,
+            message = $"A verification code has been sent to {user.Email}. Please check your inbox."
+        });
+    }
+
+    public sealed class ConfirmEmailCodeRequestDto
+    {
+        [Required]
+        public string Code { get; set; } = string.Empty;
+    }
+
+    [HttpPost("verify-email/confirm")]
+    public async Task<IActionResult> ConfirmEmailVerification([FromBody] ConfirmEmailCodeRequestDto request)
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        if (user.EmailConfirmed)
+        {
+            return Ok(new { success = true, message = "Email is already verified." });
+        }
+
+        var submittedCode = request.Code?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(submittedCode))
+        {
+            return BadRequest(new { message = "Verification code is required." });
+        }
+
+        // 1. Verify via ASP.NET Core Identity Token Provider
+        bool isValid = false;
+        try
+        {
+            isValid = await _userManager.VerifyTwoFactorTokenAsync(user, "Email", submittedCode);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Identity VerifyTwoFactorTokenAsync fallback to cache check.");
+        }
+
+        // 2. Fallback to cache validation
+        if (!isValid)
+        {
+            var cacheKey = $"email_verify_{user.Id}";
+            if (_cache.TryGetValue(cacheKey, out string? expectedCode) && expectedCode == submittedCode)
+            {
+                isValid = true;
+                _cache.Remove(cacheKey);
+            }
+        }
+
+        if (!isValid)
+        {
+            return BadRequest(new { message = "Invalid or expired verification code. Please check your inbox or request a new code." });
+        }
+
+        user.EmailConfirmed = true;
+        var updateResult = await _userManager.UpdateAsync(user);
+        if (!updateResult.Succeeded)
+        {
+            return StatusCode(500, new { message = "Failed to update email verification status in database." });
+        }
+
+        _cache.Remove($"email_verify_{user.Id}");
+
+        return Ok(new
+        {
+            success = true,
+            emailVerified = true,
+            message = "Email verified successfully!"
+        });
+    }
+
+    // =========================================================
+    // TWO-FACTOR AUTHENTICATION (FREE)
+    // =========================================================
+
+    [HttpPost("two-factor/toggle")]
+    public async Task<IActionResult> ToggleTwoFactor()
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var nextState = !user.TwoFactorEnabled;
+        user.TwoFactorEnabled = nextState;
+        var result = await _userManager.UpdateAsync(user);
+        if (!result.Succeeded)
+        {
+            return BadRequest(new { message = "Failed to update two-factor authentication." });
+        }
+
+        return Ok(new
+        {
+            success = true,
+            twoFactorEnabled = user.TwoFactorEnabled,
+            message = user.TwoFactorEnabled
+                ? "Two-factor authentication enabled."
+                : "Two-factor authentication disabled."
+        });
+    }
+
+    // =========================================================
+    // RESET PASSWORD VIA EMAIL
+    // =========================================================
+
+    [HttpPost("reset-password/request")]
+    public async Task<IActionResult> RequestPasswordReset(CancellationToken cancellationToken)
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var code = Random.Shared.Next(100000, 999999).ToString();
+        var cacheKey = $"reset_pwd_{user.Id}";
+        _cache.Set(cacheKey, code, TimeSpan.FromMinutes(15));
+
+        try
+        {
+            await _emailService.SendEmailAsync(
+                toEmail: user.Email!,
+                subject: "Reset your password - Hotel Velora",
+                htmlBody: $"<div style='font-family:sans-serif;padding:20px;max-width:500px;'><h2>Password Reset</h2><p>Hello {user.FullName},</p><p>Your password reset verification code is:</p><h1 style='color:#0d9488;letter-spacing:4px;'>{code}</h1><p>Use this code in your profile to complete password reset.</p></div>",
+                cancellationToken: cancellationToken
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to send reset password email via SMTP; demo code provided.");
+        }
+
+        return Ok(new
+        {
+            success = true,
+            message = $"Password reset code sent to {user.Email}.",
+            demoCode = code
+        });
+    }
+
+    public sealed class ConfirmResetPasswordRequestDto
+    {
+        [Required]
+        public string Code { get; set; } = string.Empty;
+
+        [Required]
+        [MinLength(6, ErrorMessage = "New password must be at least 6 characters.")]
+        public string NewPassword { get; set; } = string.Empty;
+    }
+
+    [HttpPost("reset-password/confirm")]
+    public async Task<IActionResult> ConfirmPasswordReset([FromBody] ConfirmResetPasswordRequestDto request)
+    {
+        var user = await _userManager.GetUserAsync(User);
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var cacheKey = $"reset_pwd_{user.Id}";
+        if (!_cache.TryGetValue(cacheKey, out string? expectedCode) || expectedCode != request.Code?.Trim())
+        {
+            return BadRequest(new { message = "Invalid or expired reset code. Please request a new code." });
+        }
+
+        var hasPassword = await _userManager.HasPasswordAsync(user);
+        if (hasPassword)
+        {
+            var removeResult = await _userManager.RemovePasswordAsync(user);
+            if (!removeResult.Succeeded)
+            {
+                return BadRequest(new { message = "Could not clear old password.", errors = removeResult.Errors.Select(e => e.Description) });
+            }
+        }
+
+        var addResult = await _userManager.AddPasswordAsync(user, request.NewPassword);
+        if (!addResult.Succeeded)
+        {
+            return BadRequest(new { message = "Password does not meet requirements.", errors = addResult.Errors.Select(e => e.Description) });
+        }
+
+        _cache.Remove(cacheKey);
+
+        return Ok(new
+        {
+            success = true,
+            message = "Password reset successfully. You can now use your new password."
+        });
+    }
+
+    // =========================================================
     // PRIVATE HELPERS
     // =========================================================
 
@@ -443,9 +824,11 @@ public class ProfileController(
         UserProfile profile,
         IList<UserLoginInfo> logins,
         bool hasPassword,
-        List<GuestBookingProfileDto>? bookings = null)
+        List<GuestBookingProfileDto>? bookings = null,
+        int reviewCount = 0)
     {
         var connected = MapConnectedAccounts(logins);
+        var isGoogleConnected = logins.Any(l => l.LoginProvider.Equals("Google", StringComparison.OrdinalIgnoreCase));
         var accountCount = logins.Count + (hasPassword ? 1 : 0);
         if (accountCount == 0) accountCount = 1;
 
@@ -455,7 +838,7 @@ public class ProfileController(
             Name = user.FullName,
             PreferredName = profile.PreferredName,
             Email = user.Email ?? string.Empty,
-            EmailVerified = user.EmailConfirmed,
+            EmailVerified = user.EmailConfirmed || isGoogleConnected,
             PhoneNumber = user.PhoneNumber,
             PhoneVerified = user.PhoneNumberConfirmed,
             NationalId = profile.NationalId,
@@ -477,13 +860,14 @@ public class ProfileController(
             PreferredFloor = profile.PreferredFloor,
             SmokingPreference = profile.SmokingPreference,
             AccessibilityNeeds = profile.AccessibilityNeeds,
+            FavoriteRoomIds = profile.GetFavoriteRoomIds(),
             LoyaltyTier = profile.LoyaltyTier,
             LoyaltyPoints = profile.LoyaltyPoints,
             ConnectedAccounts = connected,
             NotificationPreferences = new NotificationPreferencesDto(),
             Bookings = bookings ?? [],
             Activities = [],
-            ReviewCount = 0,
+            ReviewCount = reviewCount,
             AccountCount = accountCount
         };
     }

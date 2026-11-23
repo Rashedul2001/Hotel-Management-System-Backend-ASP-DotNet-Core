@@ -51,5 +51,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Profile
 
         [MaxLength(500, ErrorMessage = "Accessibility needs cannot exceed 500 characters.")]
         public string? AccessibilityNeeds { get; set; }
+
+        public List<string>? FavoriteRoomIds { get; set; }
     }
 }

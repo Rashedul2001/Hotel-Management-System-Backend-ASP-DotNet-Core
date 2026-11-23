@@ -40,6 +40,7 @@ builder.Services.AddControllers()
     });
 builder.Services.AddOpenApi();
 builder.Services.AddHttpContextAccessor();
+builder.Services.AddMemoryCache();
 builder.Services.AddSignalR();
 
 var connectionString = builder.Configuration.GetConnectionString("PostgreSql");
@@ -56,6 +57,9 @@ builder.Services.AddScoped<IAuditService, AuditService>();
 
 builder.Services.Configure<SmtpSettings>(
     builder.Configuration.GetSection("SmtpSettings")
+);
+builder.Services.Configure<SmtpSettings>(
+    builder.Configuration.GetSection("EmailSettings")
 );
 builder.Services.AddScoped<IEmailService, EmailService>();
 
@@ -75,7 +79,8 @@ builder.Services.AddHostedService<LogCleanupWorker>();
 builder
     .Services.AddIdentityApiEndpoints<ApplicationUser>()
     .AddRoles<IdentityRole>()
-    .AddEntityFrameworkStores<ApplicationDbContext>();
+    .AddEntityFrameworkStores<ApplicationDbContext>()
+    .AddDefaultTokenProviders();
 
 // ---------------------------------------------------------
 // FRONTEND URL
