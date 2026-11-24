@@ -27,7 +27,11 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
             var user = await _userManager.GetUserAsync(userPrincipal);
             var isSuperAdmin = userPrincipal.IsInRole(Roles.SuperAdmin);
             var isAdmin = userPrincipal.IsInRole(Roles.Admin);
-            var isStaff = userPrincipal.IsInRole(Roles.Staff) || userPrincipal.IsInRole("User");
+            var isStaff = userPrincipal.IsInRole(Roles.Staff) ||
+                          userPrincipal.IsInRole(Roles.FrontDesk) ||
+                          userPrincipal.IsInRole(Roles.HotelService) ||
+                          userPrincipal.IsInRole(Roles.Restaurant) ||
+                          userPrincipal.IsInRole("User");
             var canViewFinancials = isSuperAdmin || isAdmin;
 
             // Hotel Velora Local Time (Bangladesh Standard Time: UTC+6)

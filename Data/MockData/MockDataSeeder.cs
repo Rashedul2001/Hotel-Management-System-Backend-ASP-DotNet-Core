@@ -42,10 +42,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 			// 11. Seed Departments, Designations & Staff Members if none exist
 			await SeedStaffAndDepartmentsAsync(context, userManager);
 
-			// 12. Seed Roles and Role Permissions if none exist
-			await SeedRolePermissionsAsync(context, roleManager);
-
-			// 13. Seed Housekeeping Tasks, Maintenance Orders, Room Service & Inventory
+			// 12. Seed Housekeeping Tasks, Maintenance Orders, Room Service & Inventory
 			await SeedDepartmentOperationalDataAsync(context);
 		}
 
@@ -1173,116 +1170,6 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 				adminUser.DepartmentId = deptMgt.Id;
 			}
 
-			await context.SaveChangesAsync();
-		}
-
-		private static async Task SeedRolePermissionsAsync(ApplicationDbContext context, RoleManager<IdentityRole>? roleManager)
-		{
-			// 1. Ensure custom hotel roles exist
-			if (roleManager != null)
-			{
-				string[] additionalRoles = ["FrontDeskManager", "HousekeepingLead", "Accountant"];
-				foreach (var r in additionalRoles)
-				{
-					if (!await roleManager.RoleExistsAsync(r))
-					{
-						await roleManager.CreateAsync(new IdentityRole(r));
-					}
-				}
-			}
-
-			if (await context.RolePermissions.AnyAsync())
-			{
-				return;
-			}
-
-			// 2. Default permissions for Admin
-			var adminPermissions = new List<string>
-			{
-				"dashboard.view", "calendar.view", "notifications.view",
-				"reservations.view", "reservations.create", "reservations.update", "reservations.cancel", "reservations.checkin", "reservations.checkout",
-				"frontdesk.view", "frontdesk.arrivals", "frontdesk.departures", "frontdesk.cashier",
-				"guests.view", "guests.create", "guests.update", "guests.feedback",
-				"rooms.view", "rooms.create", "rooms.update", "rooms.delete", "rooms.assign",
-				"billing.view", "billing.folio", "billing.payment", "billing.refund",
-				"nightaudit.view", "nightaudit.run",
-				"housekeeping.view", "housekeeping.task.create", "housekeeping.task.assign", "housekeeping.task.complete",
-				"maintenance.view", "maintenance.request.create", "maintenance.workorder.manage",
-				"roomservice.view", "roomservice.order.create", "roomservice.order.update",
-				"inventory.view", "inventory.stock.manage", "inventory.purchase.create",
-				"facilities.view", "facilities.service.request",
-				"finance.view", "finance.transaction.create", "finance.transaction.approve", "finance.expense.manage", "finance.report.view",
-				"revenue.view", "revenue.analytics",
-				"reports.view", "reports.custom",
-				"staff.view", "staff.manage",
-				"users.view", "users.create", "users.update", "roles.view", "permissions.assign",
-				"settings.view", "settings.update", "auditlogs.view"
-			};
-
-			var staffPermissions = new List<string>
-			{
-				"dashboard.view", "calendar.view", "notifications.view",
-				"reservations.view", "reservations.create", "reservations.checkin", "reservations.checkout",
-				"frontdesk.view", "frontdesk.arrivals", "frontdesk.departures",
-				"guests.view", "rooms.view",
-				"housekeeping.view", "housekeeping.task.complete",
-				"maintenance.view", "maintenance.request.create",
-				"roomservice.view", "facilities.view"
-			};
-
-			var frontDeskPermissions = new List<string>
-			{
-				"dashboard.view", "calendar.view", "notifications.view",
-				"reservations.view", "reservations.create", "reservations.update", "reservations.cancel", "reservations.checkin", "reservations.checkout",
-				"frontdesk.view", "frontdesk.arrivals", "frontdesk.departures", "frontdesk.cashier",
-				"guests.view", "guests.create", "guests.update",
-				"rooms.view", "rooms.assign",
-				"billing.view", "billing.folio", "billing.payment",
-				"nightaudit.view"
-			};
-
-			var housekeepingPermissions = new List<string>
-			{
-				"dashboard.view", "calendar.view", "notifications.view",
-				"rooms.view",
-				"housekeeping.view", "housekeeping.task.create", "housekeeping.task.assign", "housekeeping.task.complete",
-				"maintenance.request.create"
-			};
-
-			var accountantPermissions = new List<string>
-			{
-				"dashboard.view", "notifications.view",
-				"frontdesk.cashier",
-				"billing.view", "billing.folio", "billing.payment", "billing.refund",
-				"nightaudit.view", "nightaudit.run",
-				"finance.view", "finance.transaction.create", "finance.transaction.approve", "finance.expense.manage", "finance.report.view",
-				"revenue.view", "revenue.analytics",
-				"reports.view", "reports.custom"
-			};
-
-			var rolePermissionsToSeed = new List<RolePermission>();
-
-			void AddPerms(string roleName, List<string> perms)
-			{
-				foreach (var p in perms)
-				{
-					rolePermissionsToSeed.Add(new RolePermission
-					{
-						RoleName = roleName,
-						RoleId = roleName,
-						PermissionKey = p,
-						CreatedAt = DateTime.UtcNow
-					});
-				}
-			}
-
-			AddPerms("Admin", adminPermissions);
-			AddPerms("Staff", staffPermissions);
-			AddPerms("FrontDeskManager", frontDeskPermissions);
-			AddPerms("HousekeepingLead", housekeepingPermissions);
-			AddPerms("Accountant", accountantPermissions);
-
-			await context.RolePermissions.AddRangeAsync(rolePermissionsToSeed);
 			await context.SaveChangesAsync();
 		}
 

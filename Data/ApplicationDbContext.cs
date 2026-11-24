@@ -22,7 +22,6 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<Department> Departments { get; set; }
         public DbSet<Designation> Designations { get; set; }
         public DbSet<StaffMember> StaffMembers { get; set; }
-        public DbSet<RolePermission> RolePermissions { get; set; }
         public DbSet<AuditLog> AuditLogs { get; set; }
         public DbSet<SystemLog> SystemLogs { get; set; }
         public DbSet<ClientErrorLog> ClientErrorLogs { get; set; }
@@ -93,12 +92,6 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                     .WithMany()
                     .HasForeignKey(s => s.UserId)
                     .OnDelete(DeleteBehavior.SetNull);
-            });
-
-            builder.Entity<RolePermission>(entity =>
-            {
-                entity.HasKey(rp => rp.Id);
-                entity.HasIndex(rp => new { rp.RoleName, rp.PermissionKey }).IsUnique();
             });
 
             builder.Entity<ApplicationUser>(entity =>

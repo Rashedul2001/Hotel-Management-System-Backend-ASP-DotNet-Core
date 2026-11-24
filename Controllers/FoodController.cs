@@ -108,7 +108,7 @@ public class FoodController(
     }
 
     [HttpPost]
-    [Authorize(Roles = "Admin,SuperAdmin,Staff,Manager")]
+    [Authorize(Policy = "RestaurantAccess")]
     public async Task<IActionResult> CreateFoodItem([FromBody] FoodItemCreateUpdateDto dto, CancellationToken cancellationToken)
     {
         var food = new FoodItem
@@ -143,7 +143,7 @@ public class FoodController(
     // 4. UPDATE FOOD ITEM (PMS)
     // =========================================================
     [HttpPut("{id:guid}")]
-    [Authorize(Roles = "Admin,SuperAdmin,Staff,Manager")]
+    [Authorize(Policy = "RestaurantAccess")]
     public async Task<IActionResult> UpdateFoodItem(Guid id, [FromBody] FoodItemCreateUpdateDto dto, CancellationToken cancellationToken)
     {
         var food = await _context.FoodItems.FirstOrDefaultAsync(f => f.Id == id, cancellationToken);
@@ -180,7 +180,7 @@ public class FoodController(
     // 5. DELETE FOOD ITEM (PMS)
     // =========================================================
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = "Admin,SuperAdmin,Staff,Manager")]
+    [Authorize(Policy = "RestaurantAccess")]
     public async Task<IActionResult> DeleteFoodItem(Guid id, CancellationToken cancellationToken)
     {
         var food = await _context.FoodItems.FirstOrDefaultAsync(f => f.Id == id, cancellationToken);
@@ -387,7 +387,12 @@ public class FoodController(
             return Unauthorized();
         }
 
-        var isStaffOrAdmin = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Staff) || User.IsInRole("Manager");
+        var isStaffOrAdmin = User.IsInRole(Roles.Admin) ||
+                             User.IsInRole(Roles.SuperAdmin) ||
+                             User.IsInRole(Roles.Restaurant) ||
+                             User.IsInRole(Roles.HotelService) ||
+                             User.IsInRole(Roles.FrontDesk) ||
+                             User.IsInRole(Roles.Staff);
 
         var query = _context.RoomServiceOrders
             .AsNoTracking()
@@ -433,7 +438,7 @@ public class FoodController(
     }
 
     [HttpPut("orders/{id:guid}/status")]
-    [Authorize(Roles = "Admin,SuperAdmin,Staff,Manager")]
+    [Authorize(Policy = "StaffAccess")]
     public async Task<IActionResult> UpdateOrderStatus(Guid id, [FromBody] UpdateOrderStatusDto dto, CancellationToken cancellationToken)
     {
         var order = await _context.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);

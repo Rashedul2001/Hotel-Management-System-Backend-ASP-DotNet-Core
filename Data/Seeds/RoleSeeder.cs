@@ -12,7 +12,9 @@ public static class RoleSeeder
         [
             Roles.SuperAdmin,
             Roles.Admin,
-            Roles.Staff,
+            Roles.FrontDesk,
+            Roles.HotelService,
+            Roles.Restaurant,
             Roles.Guest
         ];
 

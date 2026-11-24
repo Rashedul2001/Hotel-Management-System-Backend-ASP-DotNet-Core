@@ -357,7 +357,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _auditService.LogAsync(
                 action: "AssignRoles",
-                category: "Permissions",
+                category: "Roles",
                 entityName: "ApplicationUser",
                 entityId: id,
                 details: $"Updated roles for user '{user.FullName}' ({user.Email}) from [{string.Join(", ", currentRoles)}] to [{string.Join(", ", dto.Roles ?? new List<string>())}]",

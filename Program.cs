@@ -527,10 +527,29 @@ builder.Services.ConfigureExternalCookie(options =>
 builder
     .Services.AddAuthorizationBuilder()
     .AddPolicy("AdminOnly", policy => policy.RequireRole(Roles.SuperAdmin, Roles.Admin))
-    .AddPolicy(
-        "StaffAccess",
-        policy => policy.RequireRole(Roles.SuperAdmin, Roles.Admin, Roles.Staff, "FrontDeskManager", "HousekeepingLead", "Accountant")
-    );
+    .AddPolicy("StaffAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FrontDesk,
+        Roles.HotelService,
+        Roles.Restaurant,
+        Roles.Staff
+    ))
+    .AddPolicy("FrontDeskAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FrontDesk
+    ))
+    .AddPolicy("HotelServiceAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.HotelService
+    ))
+    .AddPolicy("RestaurantAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.Restaurant
+    ));
 
 // ---------------------------------------------------------
 // API MODEL VALIDATION
