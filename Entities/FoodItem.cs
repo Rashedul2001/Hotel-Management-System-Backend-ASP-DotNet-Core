@@ -17,7 +17,10 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
 
         [Required]
         [MaxLength(50)]
-        public string Category { get; set; } = "Main Courses"; // "Breakfast", "Main Courses", "Beverages", "Desserts", "Snacks"
+        public string Category { get; set; } = "Main Courses"; // "Breakfast", "Main Courses", "Beverages", "Desserts", "Snacks", "Curd & Dairy"
+
+        [MaxLength(100)]
+        public string SubCategory { get; set; } = string.Empty;
 
         [Column(TypeName = "decimal(18,2)")]
         public decimal Price { get; set; }

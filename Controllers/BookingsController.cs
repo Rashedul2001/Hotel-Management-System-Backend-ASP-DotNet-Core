@@ -985,9 +985,27 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .ToListAsync(cancellationToken);
 
             var todayPaid = paidBookings.Where(b => b.PaidAt.HasValue && b.PaidAt.Value.Date == today).ToList();
-            var totalCollectedToday = todayPaid.Sum(b => (long)b.TotalPrice);
-            var cashTotal = todayPaid.Where(b => b.PaymentMethod != null && b.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(b => (long)b.TotalPrice);
-            var cardTotal = todayPaid.Where(b => b.PaymentMethod != null && (b.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || b.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase))).Sum(b => (long)b.TotalPrice);
+            var roomCollectedToday = todayPaid.Sum(b => (long)b.TotalPrice);
+            var roomCashTotal = todayPaid.Where(b => b.PaymentMethod != null && b.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(b => (long)b.TotalPrice);
+            var roomCardTotal = todayPaid.Where(b => b.PaymentMethod != null && (b.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || b.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase))).Sum(b => (long)b.TotalPrice);
+
+            // Integrate paid room service and dining transactions into cashier revenue
+            var paidRoomOrders = await _dbContext.RoomServiceOrders
+                .AsNoTracking()
+                .Include(o => o.Booking)
+                .Where(o => (o.PaymentStatus == "Paid" || (o.Status == "Delivered" && (o.PaymentMethod == "Cash" || o.PaymentMethod == "Card"))) && o.Status != "Cancelled")
+                .OrderByDescending(o => o.DeliveredAt ?? o.OrderTime)
+                .Take(50)
+                .ToListAsync(cancellationToken);
+
+            var todayPaidOrders = paidRoomOrders.Where(o => (o.DeliveredAt ?? o.OrderTime).Date == today).ToList();
+            var ordersCollectedToday = todayPaidOrders.Sum(o => (long)o.TotalAmount);
+            var ordersCashTotal = todayPaidOrders.Where(o => o.PaymentMethod != null && o.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(o => (long)o.TotalAmount);
+            var ordersCardTotal = todayPaidOrders.Where(o => o.PaymentMethod != null && (o.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || o.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase))).Sum(o => (long)o.TotalAmount);
+
+            var totalCollectedToday = roomCollectedToday + ordersCollectedToday;
+            var cashTotal = roomCashTotal + ordersCashTotal;
+            var cardTotal = roomCardTotal + ordersCardTotal;
             var otherTotal = totalCollectedToday - cashTotal - cardTotal;
 
             var pendingDbFolios = await _dbContext.Bookings
@@ -1012,20 +1030,40 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Status = b.Status.ToString()
             }).ToList();
 
-            var transactions = paidBookings.Select(b => new
+            var bookingTxns = paidBookings.Select(b => new
             {
-                b.Id,
+                Id = b.Id,
                 ConfirmationNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}",
                 TransactionId = b.TransactionId ?? ("TXN-" + b.Id.ToString()[..8].ToUpperInvariant()),
-                b.GuestName,
-                b.GuestPhone,
+                GuestName = b.GuestName,
+                GuestPhone = b.GuestPhone,
                 RoomNumber = b.Room != null ? b.Room.RoomNumber : 0,
-                RoomCategory = b.Room != null ? b.Room.Category : "",
-                Amount = b.TotalPrice,
+                RoomCategory = b.Room != null ? b.Room.Category : "Room Stay",
+                Amount = (decimal)b.TotalPrice,
                 PaymentMethod = b.PaymentMethod ?? "Cash",
                 PaidAt = b.PaidAt,
                 Status = "Settled"
             }).ToList();
+
+            var diningTxns = paidRoomOrders.Select(o => new
+            {
+                Id = o.Id,
+                ConfirmationNumber = o.OrderNumber,
+                TransactionId = $"TXN-{o.OrderNumber}",
+                GuestName = o.Booking != null ? o.Booking.GuestName : "In-Room Dining Guest",
+                GuestPhone = o.Booking != null ? o.Booking.GuestPhone : "",
+                RoomNumber = 0,
+                RoomCategory = $"Dining / {o.OrderCategory} ({o.Destination})",
+                Amount = o.TotalAmount,
+                PaymentMethod = string.IsNullOrWhiteSpace(o.PaymentMethod) ? "Cash" : o.PaymentMethod,
+                PaidAt = (DateTime?)(o.DeliveredAt ?? o.OrderTime),
+                Status = "Settled"
+            }).ToList();
+
+            var transactions = bookingTxns.Concat(diningTxns)
+                .OrderByDescending(t => t.PaidAt)
+                .Take(70)
+                .ToList();
 
             return Ok(new
             {
@@ -1035,7 +1073,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     cashTotal,
                     cardTotal,
                     otherTotal,
-                    transactionsCount = todayPaid.Count
+                    transactionsCount = todayPaid.Count + todayPaidOrders.Count
                 },
                 transactions,
                 pendingFolios
@@ -1046,6 +1084,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // GET CURRENT USER'S BOOKINGS
         // =========================================================
         [HttpGet("my-bookings")]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
         public async Task<ActionResult<List<BookingResponseDto>>> GetMyBookings(CancellationToken cancellationToken)
         {
             var user = await _userManager.GetUserAsync(User);
@@ -1205,8 +1244,83 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         // =========================================================
-        // CANCEL BOOKING
+        // CANCELLATION QUOTE & CANCEL BOOKING
         // =========================================================
+        [HttpGet("{id:guid}/cancellation-quote")]
+        public async Task<IActionResult> GetCancellationQuote(Guid id, CancellationToken cancellationToken)
+        {
+            var user = await _userManager.GetUserAsync(User);
+            if (user is null)
+            {
+                return Unauthorized();
+            }
+
+            var booking = await _dbContext.Bookings
+                .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
+
+            if (booking is null)
+            {
+                return NotFound(new { message = "Booking not found." });
+            }
+
+            var isAdmin = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin);
+            if (!isAdmin && booking.UserId != user.Id)
+            {
+                return Forbid();
+            }
+
+            if (booking.Status == BookingStatus.Completed)
+            {
+                return BadRequest(new { message = "Completed stays cannot be cancelled." });
+            }
+
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var daysBeforeCheckIn = booking.CheckInDate.DayNumber - today.DayNumber;
+            var isPaid = booking.PaidAt.HasValue || booking.Status == BookingStatus.Confirmed;
+
+            decimal refundPercentage;
+            decimal refundAmount;
+            string policyNote;
+
+            if (!isPaid)
+            {
+                refundPercentage = 0m;
+                refundAmount = 0m;
+                policyNote = "This reservation has not been paid yet. Cancellation incurs zero penalty.";
+            }
+            else if (daysBeforeCheckIn >= 7)
+            {
+                refundPercentage = 100m;
+                refundAmount = booking.TotalPrice;
+                policyNote = "Eligible for 100% full refund! Cancellation is requested 7 or more days prior to check-in.";
+            }
+            else if (daysBeforeCheckIn >= 3)
+            {
+                refundPercentage = 50m;
+                refundAmount = Math.Round(booking.TotalPrice * 0.50m, 2);
+                policyNote = "Eligible for 50% partial refund. Cancellation is requested between 3 and 6 days prior to check-in.";
+            }
+            else
+            {
+                refundPercentage = 0m;
+                refundAmount = 0m;
+                policyNote = "No refund available. Cancellation is requested less than 3 days prior to check-in (100% forfeited).";
+            }
+
+            return Ok(new
+            {
+                bookingId = booking.Id,
+                totalPrice = booking.TotalPrice,
+                isPaid,
+                daysBeforeCheckIn,
+                refundPercentage,
+                refundAmount,
+                cancellationFee = isPaid ? booking.TotalPrice - refundAmount : 0m,
+                policyNote,
+                canCancel = booking.Status != BookingStatus.Cancelled && booking.Status != BookingStatus.Completed
+            });
+        }
+
         [HttpPost("{id:guid}/cancel")]
         public async Task<IActionResult> CancelBooking(Guid id, CancellationToken cancellationToken)
         {
@@ -1235,9 +1349,67 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "Completed stays cannot be cancelled." });
             }
 
+            if (booking.Status == BookingStatus.Cancelled)
+            {
+                return BadRequest(new { message = "Reservation is already cancelled." });
+            }
+
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var daysBeforeCheckIn = booking.CheckInDate.DayNumber - today.DayNumber;
+            var isPaid = booking.PaidAt.HasValue || booking.Status == BookingStatus.Confirmed;
+
+            decimal refundPercentage;
+            decimal refundAmount;
+            string policyNote;
+
+            if (!isPaid)
+            {
+                refundPercentage = 0m;
+                refundAmount = 0m;
+                policyNote = "Reservation was unpaid. Booking cancelled with zero cancellation fees.";
+            }
+            else if (daysBeforeCheckIn >= 7)
+            {
+                refundPercentage = 100m;
+                refundAmount = booking.TotalPrice;
+                policyNote = "100% full refund approved per Hotel Velora cancellation policy (cancelled 7 or more days prior to check-in).";
+            }
+            else if (daysBeforeCheckIn >= 3)
+            {
+                refundPercentage = 50m;
+                refundAmount = Math.Round(booking.TotalPrice * 0.50m, 2);
+                policyNote = "50% partial refund approved per Hotel Velora cancellation policy (cancelled between 3 and 6 days prior to check-in; 50% retained).";
+            }
+            else
+            {
+                refundPercentage = 0m;
+                refundAmount = 0m;
+                policyNote = "No refund (0%) applicable per Hotel Velora cancellation policy (cancelled less than 3 days prior to check-in; 100% retained).";
+            }
+
             var oldStatus = booking.Status.ToString();
             booking.Status = BookingStatus.Cancelled;
             booking.UpdatedAt = DateTime.UtcNow;
+
+            var confNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
+
+            // If a refund is due, dispatch in-app notification to the guest
+            if (isPaid && refundAmount > 0)
+            {
+                var refundNotif = new Notification
+                {
+                    UserId = booking.UserId,
+                    TargetRole = "Guest",
+                    Title = "Refund Processed",
+                    Message = $"Your booking #{confNumber} for {booking.Room?.Name ?? "Room"} has been cancelled. A {refundPercentage:N0}% refund of ৳{refundAmount:N0} has been processed back to your original payment method via SSLCommerz.",
+                    Type = "payment",
+                    Link = $"/bookings/{booking.Id}",
+                    IsRead = false,
+                    CreatedAt = DateTime.UtcNow
+                };
+                _dbContext.Notifications.Add(refundNotif);
+            }
+
             await _dbContext.SaveChangesAsync(cancellationToken);
 
             await _auditService.LogAsync(
@@ -1245,12 +1417,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Reservations",
                 entityName: "Booking",
                 entityId: booking.Id.ToString(),
-                details: $"Booking cancelled for {booking.GuestName}",
+                details: $"Booking cancelled for {booking.GuestName}. Refund: {refundPercentage}% (৳{refundAmount:N0}). Policy: {policyNote}",
                 oldValues: new { Status = oldStatus },
-                newValues: new { Status = BookingStatus.Cancelled.ToString() }
+                newValues: new { Status = BookingStatus.Cancelled.ToString(), refundPercentage, refundAmount }
             );
 
-            return Ok(new { message = "Booking cancelled successfully." });
+            return Ok(new
+            {
+                message = "Booking cancelled successfully.",
+                refundPercentage,
+                refundAmount,
+                cancellationFee = isPaid ? booking.TotalPrice - refundAmount : 0m,
+                daysBeforeCheckIn,
+                policyNote
+            });
         }
 
         private static BookingResponseDto MapToBookingResponse(Booking b)

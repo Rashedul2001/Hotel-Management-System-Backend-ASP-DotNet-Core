@@ -25,10 +25,16 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         public decimal TotalAmount { get; set; }
 
         [MaxLength(50)]
-        public string Status { get; set; } = "Pending"; // "Pending" | "InPreparation" | "Delivered"
+        public string Status { get; set; } = "Pending"; // "Pending" | "InPreparation" | "OutForDelivery" | "Delivered" | "Cancelled"
 
         [MaxLength(50)]
         public string PaymentStatus { get; set; } = "RoomCharge"; // "Paid" | "RoomCharge" | "PendingPayment"
+
+        [MaxLength(50)]
+        public string PaymentMethod { get; set; } = "RoomCharge"; // "Cash" | "Card" | "SSLCommerz" | "RoomCharge"
+
+        [MaxLength(50)]
+        public string OrderCategory { get; set; } = "InRoomDining"; // "InRoomDining" | "Restaurant" | "Poolside" | "Special"
 
         public DateTime OrderTime { get; set; } = DateTime.UtcNow;
         public DateTime? DeliveredAt { get; set; }

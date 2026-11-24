@@ -38,6 +38,19 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Interfaces
             string customerCity,
             CancellationToken cancellationToken = default);
 
+        Task<SSLCommerzInitResponse> InitiateCustomPaymentAsync(
+            string tranId,
+            decimal amount,
+            string productName,
+            string customerName,
+            string customerEmail,
+            string customerPhone,
+            string customerAddress = "Dhaka",
+            string customerCity = "Dhaka",
+            string? customValA = null,
+            string? customValB = null,
+            CancellationToken cancellationToken = default);
+
         Task<SSLCommerzValidationResponse> ValidatePaymentAsync(
             string valId,
             CancellationToken cancellationToken = default);

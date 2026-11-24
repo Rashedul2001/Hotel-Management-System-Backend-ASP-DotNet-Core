@@ -42,6 +42,82 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             _logger.LogInformation("SSLCommerz success callback received for tran_id: {TranId}, val_id: {ValId}", tranId, valId);
 
+            // 1. Handle in-room dining spendings or order payment
+            if (tranId.StartsWith("SPEND_", StringComparison.OrdinalIgnoreCase) || tranId.StartsWith("ORDER_", StringComparison.OrdinalIgnoreCase))
+            {
+                var validationRes = await _sslCommerzService.ValidatePaymentAsync(valId);
+                var isValidationOk = string.Equals(validationRes.Status, "VALID", StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(validationRes.Status, "VALIDATED", StringComparison.OrdinalIgnoreCase);
+
+                if (!isValidationOk)
+                {
+                    _logger.LogWarning("SSLCommerz validation failed for order/spendings val_id: {ValId}", valId);
+                    return Redirect($"{GetFrontendBaseUrl()}/profile?payment=validation_failed");
+                }
+
+                var parts = tranId.Split('_');
+                var paymentMethodStr = string.IsNullOrWhiteSpace(cardType) ? "SSLCommerz" : $"SSLCommerz ({cardType})";
+
+                if (tranId.StartsWith("ORDER_", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2 && Guid.TryParse(parts[1], out var singleOrderId))
+                {
+                    var order = await _dbContext.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == singleOrderId);
+                    if (order != null)
+                    {
+                        order.PaymentStatus = "Paid";
+                        order.PaymentMethod = paymentMethodStr;
+                        await _dbContext.SaveChangesAsync();
+
+                        await _auditService.LogAsync(
+                            action: "OrderPaymentSuccess",
+                            category: "RoomService",
+                            entityName: "RoomServiceOrder",
+                            entityId: order.Id.ToString(),
+                            details: $"Guest paid ৳{order.TotalAmount:N0} for food order #{order.OrderNumber} via SSLCommerz (ValId: {valId})",
+                            newValues: new { order.TotalAmount, order.PaymentStatus, valId }
+                        );
+                    }
+                    return Redirect($"{GetFrontendBaseUrl()}/profile?payment=order_success");
+                }
+
+                if (tranId.StartsWith("SPEND_", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2 && Guid.TryParse(parts[1], out var targetBookingId))
+                {
+                    var unpaidQuery = _dbContext.RoomServiceOrders
+                        .Where(o => o.BookingId == targetBookingId && o.PaymentStatus != "Paid" && o.Status != "Cancelled");
+
+                    if (parts.Length >= 3)
+                    {
+                        var catCode = parts[2];
+                        if (!string.Equals(catCode, "ALL", StringComparison.OrdinalIgnoreCase) && !Guid.TryParse(catCode, out _))
+                        {
+                            unpaidQuery = unpaidQuery.Where(o => o.OrderCategory.Replace(" ", "").ToLower() == catCode.ToLower() || o.OrderCategory.ToLower() == catCode.ToLower());
+                        }
+                    }
+
+                    var unpaidOrders = await unpaidQuery.ToListAsync();
+
+                    foreach (var o in unpaidOrders)
+                    {
+                        o.PaymentStatus = "Paid";
+                        o.PaymentMethod = paymentMethodStr;
+                    }
+
+                    await _dbContext.SaveChangesAsync();
+
+                    await _auditService.LogAsync(
+                        action: "SpendingsPaymentSuccess",
+                        category: "RoomService",
+                        entityName: "RoomServiceOrders",
+                        entityId: targetBookingId.ToString(),
+                        details: $"Guest settled {unpaidOrders.Count} incidental/food orders via SSLCommerz (ValId: {valId})",
+                        newValues: new { Count = unpaidOrders.Count, Total = unpaidOrders.Sum(o => o.TotalAmount), valId }
+                    );
+
+                    return Redirect($"{GetFrontendBaseUrl()}/profile?payment=spendings_success");
+                }
+
+                return Redirect($"{GetFrontendBaseUrl()}/profile?payment=spendings_success");
+            }
+
             if (!Guid.TryParse(tranId, out var bookingId))
             {
                 _logger.LogWarning("Invalid tran_id received: {TranId}", tranId);
@@ -118,6 +194,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var tranId = form["tran_id"].ToString();
             _logger.LogWarning("SSLCommerz payment failed for tran_id: {TranId}", tranId);
 
+            if (tranId.StartsWith("SPEND_", StringComparison.OrdinalIgnoreCase) || tranId.StartsWith("ORDER_", StringComparison.OrdinalIgnoreCase))
+            {
+                return Redirect($"{GetFrontendBaseUrl()}/profile?payment=failed");
+            }
+
             if (Guid.TryParse(tranId, out var bookingId))
             {
                 var booking = await _dbContext.Bookings.FirstOrDefaultAsync(b => b.Id == bookingId);
@@ -154,6 +235,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         {
             var tranId = form["tran_id"].ToString();
             _logger.LogInformation("SSLCommerz payment cancelled by user for tran_id: {TranId}", tranId);
+
+            if (tranId.StartsWith("SPEND_", StringComparison.OrdinalIgnoreCase) || tranId.StartsWith("ORDER_", StringComparison.OrdinalIgnoreCase))
+            {
+                return Redirect($"{GetFrontendBaseUrl()}/profile?payment=cancelled");
+            }
 
             if (Guid.TryParse(tranId, out var bookingId))
             {
