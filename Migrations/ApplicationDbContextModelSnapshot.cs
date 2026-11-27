@@ -228,6 +228,9 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Property<DateOnly>("CheckOutDate")
                         .HasColumnType("date");
 
+                    b.Property<DateTime?>("CheckedOutAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -263,6 +266,9 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
 
                     b.Property<string>("PaymentSessionKey")
                         .HasColumnType("text");
+
+                    b.Property<DateTime?>("ReviewReminderSentAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("RoomId")
                         .HasColumnType("uuid");
@@ -543,6 +549,11 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
 
                     b.Property<decimal>("Price")
                         .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("SubCategory")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -833,6 +844,50 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.ToTable("Offers");
                 });
 
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.PushSubscription", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Auth")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Endpoint")
+                        .IsRequired()
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<string>("P256dh")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UserAgent")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Endpoint");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("PushSubscriptions");
+                });
+
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.Review", b =>
                 {
                     b.Property<int>("Id")
@@ -872,37 +927,6 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.HasIndex("RoomId");
 
                     b.ToTable("Reviews");
-                });
-
-            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.RolePermission", b =>
-                {
-                    b.Property<string>("Id")
-                        .HasColumnType("text");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("PermissionKey")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("RoleId")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.Property<string>("RoleName")
-                        .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("RoleName", "PermissionKey")
-                        .IsUnique();
-
-                    b.ToTable("RolePermissions");
                 });
 
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.Room", b =>
@@ -1020,6 +1044,11 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<string>("OrderCategory")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
                     b.Property<string>("OrderNumber")
                         .IsRequired()
                         .HasMaxLength(50)
@@ -1027,6 +1056,11 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
 
                     b.Property<DateTime>("OrderTime")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PaymentMethod")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
 
                     b.Property<string>("PaymentStatus")
                         .IsRequired()
@@ -1273,6 +1307,9 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<bool>("BookingUpdatesEnabled")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("City")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -1286,6 +1323,9 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
 
                     b.Property<DateOnly?>("DateOfBirth")
                         .HasColumnType("date");
+
+                    b.Property<bool>("EmailNotificationsEnabled")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("FavoriteRoomIds")
                         .HasColumnType("text");
@@ -1331,6 +1371,18 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Property<string>("PreferredRoomType")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<bool>("PromotionalOffersEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("PushNotificationsEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ReviewRemindersEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("SecurityAlertsEnabled")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("SmokingPreference")
                         .HasMaxLength(50)
@@ -1572,6 +1624,17 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Room");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.PushSubscription", b =>
+                {
+                    b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ApplicationUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.Review", b =>

@@ -36,8 +36,9 @@ public class NotificationsController(
         bool isStaff = roles.Any(r =>
             string.Equals(r, "SuperAdmin", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(r, "Admin", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(r, "Manager", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(r, "Receptionist", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r, "FrontDesk", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r, "HotelService", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(r, "Restaurant", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(r, "Staff", StringComparison.OrdinalIgnoreCase));
 
         return (userId, isStaff);
@@ -52,7 +53,7 @@ public class NotificationsController(
         CancellationToken cancellationToken = default)
     {
         var (userId, isStaffUser) = await GetCurrentUserInfoAsync();
-        bool isStaff = isStaffUser || string.Equals(role, "staff", StringComparison.OrdinalIgnoreCase);
+        bool isStaff = isStaffUser && !string.Equals(role, "guest", StringComparison.OrdinalIgnoreCase);
 
         var query = _context.Notifications.AsNoTracking();
 
@@ -114,7 +115,7 @@ public class NotificationsController(
         CancellationToken cancellationToken)
     {
         var (userId, isStaffUser) = await GetCurrentUserInfoAsync();
-        bool isStaff = isStaffUser || string.Equals(role, "staff", StringComparison.OrdinalIgnoreCase);
+        bool isStaff = isStaffUser && !string.Equals(role, "guest", StringComparison.OrdinalIgnoreCase);
 
         var query = _context.Notifications.AsNoTracking().Where(n => !n.IsRead);
 
@@ -143,10 +144,16 @@ public class NotificationsController(
     [HttpPatch("{id:int}/read")]
     public async Task<IActionResult> MarkAsRead(int id, CancellationToken cancellationToken)
     {
+        var (userId, isStaff) = await GetCurrentUserInfoAsync();
         var notif = await _context.Notifications.FirstOrDefaultAsync(n => n.Id == id, cancellationToken);
         if (notif is null)
         {
             return NotFound(new { message = $"Notification #{id} not found." });
+        }
+
+        if (!isStaff && notif.UserId != userId && notif.UserId is not null)
+        {
+            return Forbid();
         }
 
         notif.IsRead = true;
@@ -194,10 +201,16 @@ public class NotificationsController(
     [HttpDelete("{id:int}")]
     public async Task<IActionResult> Delete(int id, CancellationToken cancellationToken)
     {
+        var (userId, isStaff) = await GetCurrentUserInfoAsync();
         var notif = await _context.Notifications.FirstOrDefaultAsync(n => n.Id == id, cancellationToken);
         if (notif is null)
         {
             return NotFound(new { message = $"Notification #{id} not found." });
+        }
+
+        if (!isStaff && notif.UserId != userId)
+        {
+            return Forbid();
         }
 
         _context.Notifications.Remove(notif);

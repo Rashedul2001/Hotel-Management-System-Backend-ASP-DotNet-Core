@@ -28,6 +28,7 @@
     <PackageReference Include="MimeKit" Version="4.10.0" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
     <PackageReference Include="Serilog.AspNetCore" Version="11.0.0" />
+    <PackageReference Include="WebPush" Version="1.0.13" />
 
 
     <!-- Prevent dotnet watch from tracking compiled outputs -->

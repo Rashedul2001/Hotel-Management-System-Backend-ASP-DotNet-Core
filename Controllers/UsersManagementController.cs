@@ -19,12 +19,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         UserManager<ApplicationUser> userManager,
         RoleManager<IdentityRole> roleManager,
         ApplicationDbContext dbContext,
-        IAuditService auditService) : ControllerBase
+        IAuditService auditService,
+        IEmailService emailService,
+        INotificationDispatcher notificationDispatcher,
+        IConfiguration configuration,
+        ILogger<UsersManagementController> logger) : ControllerBase
     {
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly RoleManager<IdentityRole> _roleManager = roleManager;
         private readonly ApplicationDbContext _dbContext = dbContext;
         private readonly IAuditService _auditService = auditService;
+        private readonly IEmailService _emailService = emailService;
+        private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+        private readonly IConfiguration _configuration = configuration;
+        private readonly ILogger<UsersManagementController> _logger = logger;
+
+        private string GetFrontendBaseUrl() => (_configuration["Frontend:BaseUrl"] ?? "http://localhost:3000").TrimEnd('/');
 
         // GET: api/users-management
         [HttpGet]
@@ -254,6 +264,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             var oldValues = new { user.Email, user.FullName, user.PhoneNumber, user.DepartmentId, IsActive = user.LockoutEnd == null };
+            var oldEmail = user.Email;
+            var emailChanged = false;
 
             var email = dto.Email.Trim().ToLower();
             if (!string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase))
@@ -265,6 +277,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
                 user.Email = email;
                 user.UserName = email;
+                emailChanged = true;
             }
 
             user.FullName = dto.FullName.Trim();
@@ -315,6 +328,42 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 oldValues: oldValues,
                 newValues: new { user.Email, user.FullName, user.PhoneNumber, user.DepartmentId, dto.IsActive }
             );
+
+            if (emailChanged)
+            {
+                var alertPayload = new SecurityAlertEmailPayload(
+                    RecipientName: user.FullName,
+                    AlertType: SecurityAlertType.EmailChanged,
+                    Details: $"An administrator updated your Hotel Velora account email from {oldEmail} to {user.Email}.",
+                    OccurredAtUtc: DateTime.UtcNow,
+                    OldEmail: oldEmail,
+                    NewEmail: user.Email,
+                    ActionUrl: $"{GetFrontendBaseUrl()}/profile"
+                );
+
+                foreach (var recipient in new[] { oldEmail, user.Email }.Where(e => !string.IsNullOrWhiteSpace(e)).Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        await _emailService.SendSecurityAlertAsync(recipient!, alertPayload);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to send admin email-change security alert to {Email}", recipient);
+                    }
+                }
+
+                await _notificationDispatcher.DispatchToUserAsync(
+                    user.Id,
+                    new NotificationDispatchRequest(
+                        Title: "Security Alert: Email Updated",
+                        Message: $"An administrator changed your account email to {user.Email}.",
+                        Type: "warning",
+                        Link: "/profile"
+                    ),
+                    NotificationCategory.SecurityAlerts,
+                    saveToDatabase: true);
+            }
 
             return Ok(new { message = "User updated successfully." });
         }
@@ -426,6 +475,37 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 details: $"Administrator reset password for user '{user.FullName}' ({user.Email})"
             );
 
+            if (!string.IsNullOrWhiteSpace(user.Email))
+            {
+                try
+                {
+                    await _emailService.SendSecurityAlertAsync(
+                        user.Email,
+                        new SecurityAlertEmailPayload(
+                            RecipientName: user.FullName,
+                            AlertType: SecurityAlertType.PasswordChanged,
+                            Details: "An administrator reset the password for your Hotel Velora account.",
+                            OccurredAtUtc: DateTime.UtcNow,
+                            ActionUrl: $"{GetFrontendBaseUrl()}/profile"
+                        ));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to send admin password reset security alert to {Email}", user.Email);
+                }
+            }
+
+            await _notificationDispatcher.DispatchToUserAsync(
+                user.Id,
+                new NotificationDispatchRequest(
+                    Title: "Security Alert: Password Reset",
+                    Message: "An administrator reset your account password.",
+                    Type: "warning",
+                    Link: "/profile"
+                ),
+                NotificationCategory.SecurityAlerts,
+                saveToDatabase: true);
+
             return Ok(new { message = "Password reset successfully." });
         }
 
@@ -536,6 +616,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
             await _dbContext.SaveChangesAsync();
 
+            var deletedEmail = user.Email;
+            var deletedName = user.FullName;
+
             var result = await _userManager.DeleteAsync(user);
             if (!result.Succeeded)
             {
@@ -547,11 +630,30 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Users",
                 entityName: "ApplicationUser",
                 entityId: id,
-                details: $"Deleted user account '{user.FullName}' ({user.Email})",
-                oldValues: new { user.Email, user.FullName, Roles = roles }
+                details: $"Deleted user account '{deletedName}' ({deletedEmail})",
+                oldValues: new { Email = deletedEmail, FullName = deletedName, Roles = roles }
             );
 
-            return Ok(new { message = $"User '{user.FullName}' deleted successfully." });
+            if (!string.IsNullOrWhiteSpace(deletedEmail))
+            {
+                try
+                {
+                    await _emailService.SendSecurityAlertAsync(
+                        deletedEmail,
+                        new SecurityAlertEmailPayload(
+                            RecipientName: deletedName,
+                            AlertType: SecurityAlertType.AccountDeleted,
+                            Details: "Your Hotel Velora account has been deleted by an administrator.",
+                            OccurredAtUtc: DateTime.UtcNow
+                        ));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to send admin account deletion security alert to {Email}", deletedEmail);
+                }
+            }
+
+            return Ok(new { message = $"User '{deletedName}' deleted successfully." });
         }
     }
 }

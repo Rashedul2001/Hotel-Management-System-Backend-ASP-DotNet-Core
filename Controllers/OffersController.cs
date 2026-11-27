@@ -14,11 +14,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 public class OffersController(
     ApplicationDbContext context,
     ICloudinaryService cloudinaryService,
-    IAuditService auditService) : ControllerBase
+    IAuditService auditService,
+    IServiceScopeFactory scopeFactory,
+    ILogger<OffersController> logger) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
     private readonly IAuditService _auditService = auditService;
+    private readonly IServiceScopeFactory _scopeFactory = scopeFactory;
+    private readonly ILogger<OffersController> _logger = logger;
 
     private static readonly HashSet<string> AllowedImageTypes =
     [
@@ -236,6 +240,41 @@ public class OffersController(
             details: $"Created promotional offer '{offer.Title}' ({offer.DiscountPercentage}% off)",
             newValues: new { offer.Title, offer.DiscountPercentage, offer.Category, offer.RoomId, offer.ValidUntil }
         );
+
+        if (offer.IsActive)
+        {
+            var createdOfferSnapshot = new Offer
+            {
+                Id = offer.Id,
+                Title = offer.Title,
+                Description = offer.Description,
+                Discount = offer.Discount,
+                Code = offer.Code,
+                DiscountPercentage = offer.DiscountPercentage,
+                RoomId = offer.RoomId,
+                Category = offer.Category,
+                ImageUrl = offer.ImageUrl,
+                IsActive = offer.IsActive,
+                StartDate = offer.StartDate,
+                ValidUntil = offer.ValidUntil,
+                CreatedAt = offer.CreatedAt
+            };
+            var capturedRoomName = roomName;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var scope = _scopeFactory.CreateScope();
+                    var dispatcher = scope.ServiceProvider.GetRequiredService<INotificationDispatcher>();
+                    await dispatcher.BroadcastOfferToGuestsAsync(createdOfferSnapshot, capturedRoomName, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Background offer broadcast failed for offer {OfferId}", createdOfferSnapshot.Id);
+                }
+            });
+        }
 
         return CreatedAtAction(nameof(GetOfferById), new { id = offer.Id }, new OfferDto
         {

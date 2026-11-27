@@ -159,6 +159,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         public async Task<IActionResult> GetClientErrors(
             [FromQuery] string? search,
             [FromQuery] string? severity,
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
             [FromQuery] int page = 1,
             [FromQuery] int limit = 50)
         {
@@ -167,6 +169,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             if (!string.IsNullOrWhiteSpace(severity) && severity.ToLower() != "all")
             {
                 query = query.Where(c => c.Severity.ToLower() == severity.ToLower());
+            }
+
+            if (startDate.HasValue)
+            {
+                query = query.Where(c => c.Timestamp >= startDate.Value.ToUniversalTime());
+            }
+
+            if (endDate.HasValue)
+            {
+                query = query.Where(c => c.Timestamp <= endDate.Value.ToUniversalTime());
             }
 
             if (!string.IsNullOrWhiteSpace(search))
@@ -210,6 +222,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 limit,
                 items = logs
             });
+        }
+
+        [HttpGet("client-errors/summary")]
+        [Authorize(Roles = "SuperAdmin,Admin")]
+        public async Task<IActionResult> GetClientErrorSummary()
+        {
+            var total = await _dbContext.ClientErrorLogs.CountAsync();
+            return Ok(new { total });
         }
     }
 }

@@ -16,12 +16,14 @@ public class ContactController(
     ApplicationDbContext context,
     IEmailService emailService,
     UserManager<ApplicationUser> userManager,
-    IAuditService auditService) : ControllerBase
+    IAuditService auditService,
+    INotificationDispatcher notificationDispatcher) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly IEmailService _emailService = emailService;
     private readonly UserManager<ApplicationUser> _userManager = userManager;
     private readonly IAuditService _auditService = auditService;
+    private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
 
     public class CreateContactRequest
     {
@@ -77,21 +79,21 @@ public class ContactController(
         };
 
         _context.ContactMessages.Add(contact);
+        await _context.SaveChangesAsync(cancellationToken);
 
-        // 1. Create a PMS Notification for Staff
-        var staffNotification = new Notification
-        {
-            TargetRole = "Staff",
-            Title = $"New Guest Inquiry: {contact.Subject}",
-            Message = $"{contact.FullName} ({contact.Email}) wrote: \"{(contact.Message.Length > 100 ? contact.Message[..100] + "..." : contact.Message)}\"",
-            Type = "contact",
-            Link = "/pms/contact-messages",
-            IsRead = false,
-            CreatedAt = DateTime.UtcNow
-        };
-        _context.Notifications.Add(staffNotification);
+        // 1. Create & push PMS Notification for Staff
+        await _notificationDispatcher.DispatchToStaffAsync(
+            new NotificationDispatchRequest(
+                Title: $"New Guest Inquiry: {contact.Subject}",
+                Message: $"{contact.FullName} ({contact.Email}) wrote: \"{(contact.Message.Length > 100 ? contact.Message[..100] + "..." : contact.Message)}\"",
+                Type: "contact",
+                Link: "/pms/contact-messages"
+            ),
+            targetRole: "Staff",
+            saveToDatabase: true,
+            cancellationToken: cancellationToken);
 
-        // 2. If user is authenticated or matches an account by email, create a guest notification
+        // 2. If user is authenticated or matches an account by email, create & push a guest notification
         string? guestUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrEmpty(guestUserId))
         {
@@ -101,21 +103,18 @@ public class ContactController(
 
         if (!string.IsNullOrEmpty(guestUserId))
         {
-            var guestNotification = new Notification
-            {
-                UserId = guestUserId,
-                TargetRole = "Guest",
-                Title = "Inquiry Received by Concierge",
-                Message = $"Thank you {contact.FullName}, we received your message regarding '{contact.Subject}'. Our concierge team is on it.",
-                Type = "contact",
-                Link = "/contact",
-                IsRead = false,
-                CreatedAt = DateTime.UtcNow
-            };
-            _context.Notifications.Add(guestNotification);
+            await _notificationDispatcher.DispatchToUserAsync(
+                guestUserId,
+                new NotificationDispatchRequest(
+                    Title: "Inquiry Received by Concierge",
+                    Message: $"Thank you {contact.FullName}, we received your message regarding '{contact.Subject}'. Our concierge team is on it.",
+                    Type: "contact",
+                    Link: "/contact"
+                ),
+                NotificationCategory.General,
+                saveToDatabase: true,
+                cancellationToken: cancellationToken);
         }
-
-        await _context.SaveChangesAsync(cancellationToken);
 
         // 3. Send email confirmation to guest via free email service
         try
@@ -262,35 +261,48 @@ public class ContactController(
             Console.WriteLine($"[ContactController] Email reply delivery notice: {ex.Message}");
         }
 
-        // 2. Create in-page guest notification for the guest
+        // 2. Create & push guest notification
         var guestUser = await _userManager.FindByEmailAsync(contact.Email);
-        var guestNotification = new Notification
+        if (guestUser is not null)
         {
-            UserId = guestUser?.Id,
-            TargetRole = "Guest",
-            Title = $"Response: {contact.Subject}",
-            Message = contact.ReplyMessage,
-            Type = "contact",
-            Link = "/contact",
-            IsRead = false,
-            CreatedAt = DateTime.UtcNow
-        };
-        _context.Notifications.Add(guestNotification);
-
-        // 3. Create staff confirmation notification
-        var staffNotification = new Notification
+            await _notificationDispatcher.DispatchToUserAsync(
+                guestUser.Id,
+                new NotificationDispatchRequest(
+                    Title: $"Response: {contact.Subject}",
+                    Message: contact.ReplyMessage,
+                    Type: "contact",
+                    Link: "/contact"
+                ),
+                NotificationCategory.General,
+                saveToDatabase: true,
+                cancellationToken: cancellationToken);
+        }
+        else
         {
-            TargetRole = "Staff",
-            Title = $"Replied to {contact.FullName}",
-            Message = $"Inquiry '{contact.Subject}' was answered by {staffName}.",
-            Type = "contact",
-            Link = "/pms/contact-messages",
-            IsRead = false,
-            CreatedAt = DateTime.UtcNow
-        };
-        _context.Notifications.Add(staffNotification);
+            _context.Notifications.Add(new Notification
+            {
+                TargetRole = "Guest",
+                Title = $"Response: {contact.Subject}",
+                Message = contact.ReplyMessage,
+                Type = "contact",
+                Link = "/contact",
+                IsRead = false,
+                CreatedAt = DateTime.UtcNow
+            });
+            await _context.SaveChangesAsync(cancellationToken);
+        }
 
-        await _context.SaveChangesAsync(cancellationToken);
+        // 3. Create & push staff confirmation notification
+        await _notificationDispatcher.DispatchToStaffAsync(
+            new NotificationDispatchRequest(
+                Title: $"Replied to {contact.FullName}",
+                Message: $"Inquiry '{contact.Subject}' was answered by {staffName}.",
+                Type: "contact",
+                Link: "/pms/contact-messages"
+            ),
+            targetRole: "Staff",
+            saveToDatabase: true,
+            cancellationToken: cancellationToken);
 
         await _auditService.LogAsync(
             action: "ReplyContactMessage",

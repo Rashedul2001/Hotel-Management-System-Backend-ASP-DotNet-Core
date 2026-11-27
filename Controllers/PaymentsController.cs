@@ -14,17 +14,84 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         ISSLCommerzService sslCommerzService,
         IConfiguration configuration,
         IAuditService auditService,
+        IEmailService emailService,
+        INotificationDispatcher notificationDispatcher,
         ILogger<PaymentsController> logger) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
         private readonly ISSLCommerzService _sslCommerzService = sslCommerzService;
         private readonly IConfiguration _configuration = configuration;
         private readonly IAuditService _auditService = auditService;
+        private readonly IEmailService _emailService = emailService;
+        private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
         private readonly ILogger<PaymentsController> _logger = logger;
 
         private string GetFrontendBaseUrl()
         {
-            return _configuration["Frontend:BaseUrl"] ?? "http://localhost:3000";
+            return (_configuration["Frontend:BaseUrl"] ?? "http://localhost:3000").TrimEnd('/');
+        }
+
+        private async Task DispatchBookingConfirmedNotificationsAsync(Booking booking)
+        {
+            var confNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
+            var nights = Math.Max(1, booking.CheckOutDate.DayNumber - booking.CheckInDate.DayNumber);
+            var (emailAllowed, _) = await _notificationDispatcher.GetChannelPermissionsAsync(
+                booking.UserId,
+                NotificationCategory.BookingUpdates);
+
+            if (emailAllowed && !string.IsNullOrWhiteSpace(booking.GuestEmail))
+            {
+                try
+                {
+                    await _emailService.SendBookingConfirmationAsync(
+                        booking.GuestEmail,
+                        new BookingEmailPayload(
+                            BookingId: booking.Id,
+                            ConfirmationNumber: confNumber,
+                            GuestName: booking.GuestName,
+                            RoomName: booking.Room?.Name ?? "Hotel Velora Suite",
+                            RoomCategory: booking.Room?.Category ?? "Luxury",
+                            RoomNumber: booking.Room?.RoomNumber,
+                            CheckInDate: booking.CheckInDate,
+                            CheckOutDate: booking.CheckOutDate,
+                            Nights: nights,
+                            GuestsCount: booking.GuestsCount,
+                            TotalPrice: booking.TotalPrice,
+                            PaymentMethod: booking.PaymentMethod ?? "SSLCommerz",
+                            PaymentStatus: "Paid",
+                            SpecialRequests: booking.SpecialRequests,
+                            BookingUrl: $"{GetFrontendBaseUrl()}/bookings/{booking.Id}"
+                        ));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to send booking confirmation email for booking {BookingId}", booking.Id);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(booking.UserId))
+            {
+                await _notificationDispatcher.DispatchToUserAsync(
+                    booking.UserId,
+                    new NotificationDispatchRequest(
+                        Title: $"Booking Confirmed: {confNumber}",
+                        Message: $"Your reservation for {booking.Room?.Name ?? "Room"} ({booking.CheckInDate:MMM d} – {booking.CheckOutDate:MMM d, yyyy}) is confirmed.",
+                        Type: "booking",
+                        Link: $"/bookings/{booking.Id}"
+                    ),
+                    NotificationCategory.BookingUpdates,
+                    saveToDatabase: true);
+            }
+
+            await _notificationDispatcher.DispatchToStaffAsync(
+                new NotificationDispatchRequest(
+                    Title: $"New Confirmed Booking: {confNumber}",
+                    Message: $"{booking.GuestName} confirmed {booking.Room?.Name ?? "Room"} for ৳{booking.TotalPrice:N0} ({booking.CheckInDate:MMM d} – {booking.CheckOutDate:MMM d}).",
+                    Type: "booking",
+                    Link: "/pms/reservations"
+                ),
+                targetRole: "Staff",
+                saveToDatabase: true);
         }
 
         // =========================================================
@@ -158,14 +225,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Redirect($"{GetFrontendBaseUrl()}/checkout?room={booking.RoomId}&error=payment_validation_failed");
             }
 
-            // Mark booking as Confirmed
+            // Mark booking as Confirmed (idempotent check so IPN + redirect don't double-send notifications)
+            var wasPending = booking.Status == BookingStatus.PendingPayment;
             booking.Status = BookingStatus.Confirmed;
-            booking.PaidAt = DateTime.UtcNow;
+            booking.PaidAt ??= DateTime.UtcNow;
             booking.BankTransactionId = string.IsNullOrWhiteSpace(bankTranId) ? valId : bankTranId;
             booking.PaymentMethod = string.IsNullOrWhiteSpace(cardType) ? "SSLCommerz" : $"SSLCommerz ({cardType})";
             booking.UpdatedAt = DateTime.UtcNow;
 
             await _dbContext.SaveChangesAsync();
+
+            if (wasPending)
+            {
+                await DispatchBookingConfirmedNotificationsAsync(booking);
+            }
 
             await _auditService.LogAsync(
                 action: "PaymentSuccess",
@@ -283,7 +356,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             if (Guid.TryParse(tranId, out var bookingId))
             {
-                var booking = await _dbContext.Bookings.FirstOrDefaultAsync(b => b.Id == bookingId);
+                var booking = await _dbContext.Bookings
+                    .Include(b => b.Room)
+                    .FirstOrDefaultAsync(b => b.Id == bookingId);
                 if (booking is not null && booking.Status == BookingStatus.PendingPayment)
                 {
                     var validation = await _sslCommerzService.ValidatePaymentAsync(valId);
@@ -296,6 +371,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                         booking.PaymentMethod = "SSLCommerz";
                         booking.UpdatedAt = DateTime.UtcNow;
                         await _dbContext.SaveChangesAsync();
+                        await DispatchBookingConfirmedNotificationsAsync(booking);
                     }
                 }
             }

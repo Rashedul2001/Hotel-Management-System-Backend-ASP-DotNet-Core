@@ -91,6 +91,19 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
 
         public int LoyaltyPoints { get; set; } = 0;
 
+        // Notification & Communication Preferences
+        public bool EmailNotificationsEnabled { get; set; } = true;
+
+        public bool PushNotificationsEnabled { get; set; } = true;
+
+        public bool BookingUpdatesEnabled { get; set; } = true;
+
+        public bool PromotionalOffersEnabled { get; set; } = true;
+
+        public bool ReviewRemindersEnabled { get; set; } = true;
+
+        public bool SecurityAlertsEnabled { get; set; } = true;
+
         // Security / Audit Timestamps
         public DateTime? LastPasswordChange { get; set; }
 

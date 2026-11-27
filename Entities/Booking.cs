@@ -48,6 +48,10 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         public string? PaymentSessionKey { get; set; }
         public DateTime? PaidAt { get; set; }
 
+        // Post-checkout & review reminder tracking
+        public DateTime? CheckedOutAt { get; set; }
+        public DateTime? ReviewReminderSentAt { get; set; }
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     }

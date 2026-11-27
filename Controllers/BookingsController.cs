@@ -21,6 +21,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         UserManager<ApplicationUser> userManager,
         ISSLCommerzService sslCommerzService,
         IAuditService auditService,
+        IEmailService emailService,
+        INotificationDispatcher notificationDispatcher,
+        IConfiguration configuration,
         IHubContext<DashboardHub> hubContext,
         ILogger<BookingsController> logger) : ControllerBase
     {
@@ -28,8 +31,180 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly ISSLCommerzService _sslCommerzService = sslCommerzService;
         private readonly IAuditService _auditService = auditService;
+        private readonly IEmailService _emailService = emailService;
+        private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+        private readonly IConfiguration _configuration = configuration;
         private readonly IHubContext<DashboardHub> _hubContext = hubContext;
         private readonly ILogger<BookingsController> _logger = logger;
+
+        private string GetFrontendBaseUrl()
+        {
+            return (_configuration["Frontend:BaseUrl"] ?? "http://localhost:3000").TrimEnd('/');
+        }
+
+        private static (bool IsPaid, int DaysBeforeCheckIn, decimal RefundPercentage, decimal RefundAmount, decimal CancellationFee, string PolicyNote) CalculateCancellationPolicy(Booking booking)
+        {
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var daysBeforeCheckIn = booking.CheckInDate.DayNumber - today.DayNumber;
+            var isPaid = booking.PaidAt.HasValue || booking.Status == BookingStatus.Confirmed || booking.Status == BookingStatus.CheckedIn;
+
+            decimal refundPercentage;
+            decimal refundAmount;
+            string policyNote;
+
+            if (!isPaid)
+            {
+                refundPercentage = 0m;
+                refundAmount = 0m;
+                policyNote = "Reservation was unpaid. Booking cancelled with zero cancellation fees.";
+            }
+            else if (daysBeforeCheckIn >= 7)
+            {
+                refundPercentage = 100m;
+                refundAmount = booking.TotalPrice;
+                policyNote = "100% full refund approved per Hotel Velora cancellation policy (cancelled 7 or more days prior to check-in).";
+            }
+            else if (daysBeforeCheckIn >= 3)
+            {
+                refundPercentage = 50m;
+                refundAmount = Math.Round(booking.TotalPrice * 0.50m, 2);
+                policyNote = "50% partial refund approved per Hotel Velora cancellation policy (cancelled between 3 and 6 days prior to check-in; 50% retained).";
+            }
+            else
+            {
+                refundPercentage = 0m;
+                refundAmount = 0m;
+                policyNote = "No refund (0%) applicable per Hotel Velora cancellation policy (cancelled less than 3 days prior to check-in; 100% retained).";
+            }
+
+            var cancellationFee = isPaid ? booking.TotalPrice - refundAmount : 0m;
+            return (isPaid, daysBeforeCheckIn, refundPercentage, refundAmount, cancellationFee, policyNote);
+        }
+
+        private async Task NotifyBookingConfirmedAsync(Booking booking, CancellationToken cancellationToken)
+        {
+            var confNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
+            var nights = Math.Max(1, booking.CheckOutDate.DayNumber - booking.CheckInDate.DayNumber);
+            var (emailAllowed, _) = await _notificationDispatcher.GetChannelPermissionsAsync(
+                booking.UserId,
+                NotificationCategory.BookingUpdates,
+                cancellationToken);
+
+            if (emailAllowed &&
+                !string.IsNullOrWhiteSpace(booking.GuestEmail) &&
+                !string.Equals(booking.GuestEmail, "frontdesk@velora.com", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await _emailService.SendBookingConfirmationAsync(
+                        booking.GuestEmail,
+                        new BookingEmailPayload(
+                            BookingId: booking.Id,
+                            ConfirmationNumber: confNumber,
+                            GuestName: booking.GuestName,
+                            RoomName: booking.Room?.Name ?? "Hotel Velora Suite",
+                            RoomCategory: booking.Room?.Category ?? "Luxury",
+                            RoomNumber: booking.Room?.RoomNumber,
+                            CheckInDate: booking.CheckInDate,
+                            CheckOutDate: booking.CheckOutDate,
+                            Nights: nights,
+                            GuestsCount: booking.GuestsCount,
+                            TotalPrice: booking.TotalPrice,
+                            PaymentMethod: booking.PaymentMethod ?? "Pay at Hotel",
+                            PaymentStatus: booking.PaidAt.HasValue ? "Paid" : "Confirmed",
+                            SpecialRequests: booking.SpecialRequests,
+                            BookingUrl: $"{GetFrontendBaseUrl()}/bookings/{booking.Id}"
+                        ),
+                        cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to send booking confirmation email for {BookingId}", booking.Id);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(booking.UserId))
+            {
+                await _notificationDispatcher.DispatchToUserAsync(
+                    booking.UserId,
+                    new NotificationDispatchRequest(
+                        Title: $"Reservation Confirmed: {confNumber}",
+                        Message: $"Your stay in {booking.Room?.Name ?? "Hotel Velora"} ({booking.CheckInDate:MMM d} – {booking.CheckOutDate:MMM d, yyyy}) is confirmed.",
+                        Type: "booking",
+                        Link: $"/bookings/{booking.Id}"
+                    ),
+                    NotificationCategory.BookingUpdates,
+                    saveToDatabase: true,
+                    cancellationToken: cancellationToken);
+            }
+        }
+
+        private async Task NotifyBookingCancelledAsync(
+            Booking booking,
+            bool isPaid,
+            decimal refundPercentage,
+            decimal refundAmount,
+            decimal cancellationFee,
+            string policyNote,
+            CancellationToken cancellationToken)
+        {
+            var confNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
+            var (emailAllowed, _) = await _notificationDispatcher.GetChannelPermissionsAsync(
+                booking.UserId,
+                NotificationCategory.BookingUpdates,
+                cancellationToken);
+
+            if (emailAllowed &&
+                !string.IsNullOrWhiteSpace(booking.GuestEmail) &&
+                !string.Equals(booking.GuestEmail, "frontdesk@velora.com", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await _emailService.SendBookingCancellationAsync(
+                        booking.GuestEmail,
+                        new BookingCancellationEmailPayload(
+                            BookingId: booking.Id,
+                            ConfirmationNumber: confNumber,
+                            GuestName: booking.GuestName,
+                            RoomName: booking.Room?.Name ?? "Hotel Velora Suite",
+                            CheckInDate: booking.CheckInDate,
+                            CheckOutDate: booking.CheckOutDate,
+                            TotalPrice: booking.TotalPrice,
+                            IsPaid: isPaid,
+                            RefundPercentage: refundPercentage,
+                            RefundAmount: refundAmount,
+                            CancellationFee: cancellationFee,
+                            PolicyNote: policyNote,
+                            BookingUrl: $"{GetFrontendBaseUrl()}/bookings/{booking.Id}"
+                        ),
+                        cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to send booking cancellation email for {BookingId}", booking.Id);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(booking.UserId))
+            {
+                var pushTitle = isPaid && refundAmount > 0 ? "Booking Cancelled & Refund Processed" : $"Booking Cancelled: {confNumber}";
+                var pushMessage = isPaid && refundAmount > 0
+                    ? $"Your booking #{confNumber} for {booking.Room?.Name ?? "Room"} has been cancelled. A {refundPercentage:N0}% refund of ৳{refundAmount:N0} has been approved."
+                    : $"Your booking #{confNumber} for {booking.Room?.Name ?? "Room"} has been cancelled. {policyNote}";
+
+                await _notificationDispatcher.DispatchToUserAsync(
+                    booking.UserId,
+                    new NotificationDispatchRequest(
+                        Title: pushTitle,
+                        Message: pushMessage,
+                        Type: isPaid && refundAmount > 0 ? "payment" : "booking",
+                        Link: $"/bookings/{booking.Id}"
+                    ),
+                    NotificationCategory.BookingUpdates,
+                    saveToDatabase: true,
+                    cancellationToken: cancellationToken);
+            }
+        }
 
         // =========================================================
         // CREATE BOOKING & INITIATE SSLCOMMERZ 15-MINUTE PAYMENT
@@ -574,19 +749,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             };
 
             _dbContext.Bookings.Add(booking);
-
-            // Generate notification for staff activity feed
-            _dbContext.Notifications.Add(new Notification
-            {
-                Title = $"Front Desk: New {initialStatus} Reservation",
-                Message = $"Room #{room.RoomNumber} ({room.Category}) booked for {booking.GuestName} from {booking.CheckInDate} to {booking.CheckOutDate}.",
-                Type = "booking",
-                Link = "/pms/reservations",
-                TargetRole = "Staff",
-                CreatedAt = DateTime.UtcNow
-            });
-
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await _notificationDispatcher.DispatchToStaffAsync(
+                new NotificationDispatchRequest(
+                    Title: $"Front Desk: New {initialStatus} Reservation",
+                    Message: $"Room #{room.RoomNumber} ({room.Category}) booked for {booking.GuestName} from {booking.CheckInDate} to {booking.CheckOutDate}.",
+                    Type: "booking",
+                    Link: "/pms/reservations"
+                ),
+                targetRole: "Staff",
+                saveToDatabase: true,
+                cancellationToken: cancellationToken);
+
+            await NotifyBookingConfirmedAsync(booking, cancellationToken);
 
             await _auditService.LogAsync(
                 action: "StaffCreateReservation",
@@ -625,17 +801,33 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 booking.Room.Status = Statuses.Occupied;
             }
 
-            _dbContext.Notifications.Add(new Notification
-            {
-                Title = $"Check-In Complete: {booking.GuestName}",
-                Message = $"Guest {booking.GuestName} checked in to Room #{booking.Room?.RoomNumber ?? 0}. Room status is now Occupied.",
-                Type = "booking",
-                Link = "/pms/front-desk",
-                TargetRole = "Staff",
-                CreatedAt = DateTime.UtcNow
-            });
-
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await _notificationDispatcher.DispatchToStaffAsync(
+                new NotificationDispatchRequest(
+                    Title: $"Check-In Complete: {booking.GuestName}",
+                    Message: $"Guest {booking.GuestName} checked in to Room #{booking.Room?.RoomNumber ?? 0}. Room status is now Occupied.",
+                    Type: "booking",
+                    Link: "/pms/front-desk"
+                ),
+                targetRole: "Staff",
+                saveToDatabase: true,
+                cancellationToken: cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(booking.UserId))
+            {
+                await _notificationDispatcher.DispatchToUserAsync(
+                    booking.UserId,
+                    new NotificationDispatchRequest(
+                        Title: "Welcome! Check-In Complete",
+                        Message: $"You are checked in to Room #{booking.Room?.RoomNumber ?? 0} ({booking.Room?.Name ?? "Hotel Velora"}). Enjoy your stay!",
+                        Type: "booking",
+                        Link: $"/bookings/{booking.Id}"
+                    ),
+                    NotificationCategory.BookingUpdates,
+                    saveToDatabase: true,
+                    cancellationToken: cancellationToken);
+            }
 
             await _auditService.LogAsync(
                 action: "CheckIn",
@@ -673,6 +865,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             booking.Status = BookingStatus.Completed;
+            booking.CheckedOutAt = DateTime.UtcNow;
             booking.UpdatedAt = DateTime.UtcNow;
 
             if (booking.Room != null)
@@ -699,17 +892,33 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
-            _dbContext.Notifications.Add(new Notification
-            {
-                Title = $"Check-Out Complete: {booking.GuestName}",
-                Message = $"Guest {booking.GuestName} checked out from Room #{booking.Room?.RoomNumber ?? 0}. Room is scheduled for Cleaning.",
-                Type = "housekeeping",
-                Link = "/pms/housekeeping",
-                TargetRole = Roles.HotelService,
-                CreatedAt = DateTime.UtcNow
-            });
-
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await _notificationDispatcher.DispatchToStaffAsync(
+                new NotificationDispatchRequest(
+                    Title: $"Check-Out Complete: {booking.GuestName}",
+                    Message: $"Guest {booking.GuestName} checked out from Room #{booking.Room?.RoomNumber ?? 0}. Room is scheduled for Cleaning.",
+                    Type: "housekeeping",
+                    Link: "/pms/housekeeping"
+                ),
+                targetRole: Roles.HotelService,
+                saveToDatabase: true,
+                cancellationToken: cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(booking.UserId))
+            {
+                await _notificationDispatcher.DispatchToUserAsync(
+                    booking.UserId,
+                    new NotificationDispatchRequest(
+                        Title: "Thank You for Staying With Us!",
+                        Message: $"Your check-out from Room #{booking.Room?.RoomNumber ?? 0} is complete. Safe travels from Hotel Velora!",
+                        Type: "booking",
+                        Link: $"/bookings/{booking.Id}"
+                    ),
+                    NotificationCategory.BookingUpdates,
+                    saveToDatabase: true,
+                    cancellationToken: cancellationToken);
+            }
 
             await _auditService.LogAsync(
                 action: "CheckOut",
@@ -827,7 +1036,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = "Reservation not found." });
             }
 
-            var oldStatus = booking.Status.ToString();
+            var previousStatus = booking.Status;
+            var oldStatus = previousStatus.ToString();
             var s = dto.Status.Trim().ToLowerInvariant();
             if (s == "confirmed")
             {
@@ -841,6 +1051,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             else if (s == "completed" || s == "checked-out" || s == "checkedout")
             {
                 booking.Status = BookingStatus.Completed;
+                booking.CheckedOutAt ??= DateTime.UtcNow;
                 if (booking.Room != null) booking.Room.Status = Statuses.Cleaning;
             }
             else if (s == "cancelled")
@@ -858,6 +1069,31 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             booking.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            if (previousStatus != BookingStatus.Confirmed && booking.Status == BookingStatus.Confirmed)
+            {
+                await NotifyBookingConfirmedAsync(booking, cancellationToken);
+            }
+            else if (previousStatus != BookingStatus.Cancelled && booking.Status == BookingStatus.Cancelled)
+            {
+                var wasPaid = booking.PaidAt.HasValue || previousStatus == BookingStatus.Confirmed || previousStatus == BookingStatus.CheckedIn;
+                var policy = CalculateCancellationPolicy(new Booking
+                {
+                    Id = booking.Id,
+                    CheckInDate = booking.CheckInDate,
+                    TotalPrice = booking.TotalPrice,
+                    PaidAt = wasPaid ? (booking.PaidAt ?? DateTime.UtcNow) : null,
+                    Status = previousStatus
+                });
+                await NotifyBookingCancelledAsync(
+                    booking,
+                    policy.IsPaid,
+                    policy.RefundPercentage,
+                    policy.RefundAmount,
+                    policy.CancellationFee,
+                    policy.PolicyNote,
+                    cancellationToken);
+            }
 
             await _auditService.LogAsync(
                 action: "UpdateStatus",
@@ -1293,49 +1529,18 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "Completed stays cannot be cancelled." });
             }
 
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
-            var daysBeforeCheckIn = booking.CheckInDate.DayNumber - today.DayNumber;
-            var isPaid = booking.PaidAt.HasValue || booking.Status == BookingStatus.Confirmed;
-
-            decimal refundPercentage;
-            decimal refundAmount;
-            string policyNote;
-
-            if (!isPaid)
-            {
-                refundPercentage = 0m;
-                refundAmount = 0m;
-                policyNote = "This reservation has not been paid yet. Cancellation incurs zero penalty.";
-            }
-            else if (daysBeforeCheckIn >= 7)
-            {
-                refundPercentage = 100m;
-                refundAmount = booking.TotalPrice;
-                policyNote = "Eligible for 100% full refund! Cancellation is requested 7 or more days prior to check-in.";
-            }
-            else if (daysBeforeCheckIn >= 3)
-            {
-                refundPercentage = 50m;
-                refundAmount = Math.Round(booking.TotalPrice * 0.50m, 2);
-                policyNote = "Eligible for 50% partial refund. Cancellation is requested between 3 and 6 days prior to check-in.";
-            }
-            else
-            {
-                refundPercentage = 0m;
-                refundAmount = 0m;
-                policyNote = "No refund available. Cancellation is requested less than 3 days prior to check-in (100% forfeited).";
-            }
+            var policy = CalculateCancellationPolicy(booking);
 
             return Ok(new
             {
                 bookingId = booking.Id,
                 totalPrice = booking.TotalPrice,
-                isPaid,
-                daysBeforeCheckIn,
-                refundPercentage,
-                refundAmount,
-                cancellationFee = isPaid ? booking.TotalPrice - refundAmount : 0m,
-                policyNote,
+                isPaid = policy.IsPaid,
+                daysBeforeCheckIn = policy.DaysBeforeCheckIn,
+                refundPercentage = policy.RefundPercentage,
+                refundAmount = policy.RefundAmount,
+                cancellationFee = policy.CancellationFee,
+                policyNote = policy.PolicyNote,
                 canCancel = booking.Status != BookingStatus.Cancelled && booking.Status != BookingStatus.Completed
             });
         }
@@ -1350,6 +1555,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             var booking = await _dbContext.Bookings
+                .Include(b => b.Room)
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
 
             if (booking is null)
@@ -1373,82 +1579,40 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "Reservation is already cancelled." });
             }
 
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
-            var daysBeforeCheckIn = booking.CheckInDate.DayNumber - today.DayNumber;
-            var isPaid = booking.PaidAt.HasValue || booking.Status == BookingStatus.Confirmed;
-
-            decimal refundPercentage;
-            decimal refundAmount;
-            string policyNote;
-
-            if (!isPaid)
-            {
-                refundPercentage = 0m;
-                refundAmount = 0m;
-                policyNote = "Reservation was unpaid. Booking cancelled with zero cancellation fees.";
-            }
-            else if (daysBeforeCheckIn >= 7)
-            {
-                refundPercentage = 100m;
-                refundAmount = booking.TotalPrice;
-                policyNote = "100% full refund approved per Hotel Velora cancellation policy (cancelled 7 or more days prior to check-in).";
-            }
-            else if (daysBeforeCheckIn >= 3)
-            {
-                refundPercentage = 50m;
-                refundAmount = Math.Round(booking.TotalPrice * 0.50m, 2);
-                policyNote = "50% partial refund approved per Hotel Velora cancellation policy (cancelled between 3 and 6 days prior to check-in; 50% retained).";
-            }
-            else
-            {
-                refundPercentage = 0m;
-                refundAmount = 0m;
-                policyNote = "No refund (0%) applicable per Hotel Velora cancellation policy (cancelled less than 3 days prior to check-in; 100% retained).";
-            }
-
+            var policy = CalculateCancellationPolicy(booking);
             var oldStatus = booking.Status.ToString();
             booking.Status = BookingStatus.Cancelled;
             booking.UpdatedAt = DateTime.UtcNow;
 
-            var confNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
-
-            // If a refund is due, dispatch in-app notification to the guest
-            if (isPaid && refundAmount > 0)
-            {
-                var refundNotif = new Notification
-                {
-                    UserId = booking.UserId,
-                    TargetRole = "Guest",
-                    Title = "Refund Processed",
-                    Message = $"Your booking #{confNumber} for {booking.Room?.Name ?? "Room"} has been cancelled. A {refundPercentage:N0}% refund of ৳{refundAmount:N0} has been processed back to your original payment method via SSLCommerz.",
-                    Type = "payment",
-                    Link = $"/bookings/{booking.Id}",
-                    IsRead = false,
-                    CreatedAt = DateTime.UtcNow
-                };
-                _dbContext.Notifications.Add(refundNotif);
-            }
-
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            await NotifyBookingCancelledAsync(
+                booking,
+                policy.IsPaid,
+                policy.RefundPercentage,
+                policy.RefundAmount,
+                policy.CancellationFee,
+                policy.PolicyNote,
+                cancellationToken);
 
             await _auditService.LogAsync(
                 action: "CancelBooking",
                 category: "Reservations",
                 entityName: "Booking",
                 entityId: booking.Id.ToString(),
-                details: $"Booking cancelled for {booking.GuestName}. Refund: {refundPercentage}% (৳{refundAmount:N0}). Policy: {policyNote}",
+                details: $"Booking cancelled for {booking.GuestName}. Refund: {policy.RefundPercentage}% (৳{policy.RefundAmount:N0}). Policy: {policy.PolicyNote}",
                 oldValues: new { Status = oldStatus },
-                newValues: new { Status = BookingStatus.Cancelled.ToString(), refundPercentage, refundAmount }
+                newValues: new { Status = BookingStatus.Cancelled.ToString(), refundPercentage = policy.RefundPercentage, refundAmount = policy.RefundAmount }
             );
 
             return Ok(new
             {
                 message = "Booking cancelled successfully.",
-                refundPercentage,
-                refundAmount,
-                cancellationFee = isPaid ? booking.TotalPrice - refundAmount : 0m,
-                daysBeforeCheckIn,
-                policyNote
+                refundPercentage = policy.RefundPercentage,
+                refundAmount = policy.RefundAmount,
+                cancellationFee = policy.CancellationFee,
+                daysBeforeCheckIn = policy.DaysBeforeCheckIn,
+                policyNote = policy.PolicyNote
             });
         }
 

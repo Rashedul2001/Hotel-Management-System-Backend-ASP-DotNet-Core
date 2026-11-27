@@ -9,5 +9,9 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Interfaces
             ClaimsPrincipal userPrincipal,
             string? period = null,
             CancellationToken cancellationToken = default);
+
+        Task<DashboardSearchResponseDto> SearchAsync(
+            string? query,
+            CancellationToken cancellationToken = default);
     }
 }

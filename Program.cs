@@ -61,7 +61,11 @@ builder.Services.Configure<SmtpSettings>(
 builder.Services.Configure<SmtpSettings>(
     builder.Configuration.GetSection("EmailSettings")
 );
+builder.Services.Configure<VapidSettings>(
+    builder.Configuration.GetSection("VapidSettings")
+);
 builder.Services.AddScoped<IEmailService, EmailService>();
+builder.Services.AddScoped<INotificationDispatcher, NotificationDispatcher>();
 
 builder.Services.Configure<SSLCommerzSettings>(
     builder.Configuration.GetSection("SSLCommerz")
@@ -69,6 +73,7 @@ builder.Services.Configure<SSLCommerzSettings>(
 
 builder.Services.AddHttpClient<ISSLCommerzService, SSLCommerzService>();
 builder.Services.AddHostedService<BookingExpirationWorker>();
+builder.Services.AddHostedService<ReviewReminderWorker>();
 builder.Services.AddHostedService<SystemLogWriterWorker>();
 builder.Services.AddHostedService<LogCleanupWorker>();
 

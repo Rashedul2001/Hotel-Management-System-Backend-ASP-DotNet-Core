@@ -1,5 +1,81 @@
 namespace Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 
+public sealed record OfferEmailPayload(
+    int OfferId,
+    string Title,
+    string Description,
+    int DiscountPercentage,
+    string? Code,
+    string? RoomName,
+    Guid? RoomId,
+    string? Category,
+    string? ImageUrl,
+    DateTime? ValidUntil,
+    string TargetUrl
+);
+
+public sealed record BookingEmailPayload(
+    Guid BookingId,
+    string ConfirmationNumber,
+    string GuestName,
+    string RoomName,
+    string RoomCategory,
+    int? RoomNumber,
+    DateOnly CheckInDate,
+    DateOnly CheckOutDate,
+    int Nights,
+    int GuestsCount,
+    int TotalPrice,
+    string PaymentMethod,
+    string PaymentStatus,
+    string? SpecialRequests,
+    string BookingUrl
+);
+
+public sealed record BookingCancellationEmailPayload(
+    Guid BookingId,
+    string ConfirmationNumber,
+    string GuestName,
+    string RoomName,
+    DateOnly CheckInDate,
+    DateOnly CheckOutDate,
+    decimal TotalPrice,
+    bool IsPaid,
+    decimal RefundPercentage,
+    decimal RefundAmount,
+    decimal CancellationFee,
+    string PolicyNote,
+    string BookingUrl
+);
+
+public sealed record ReviewReminderEmailPayload(
+    Guid BookingId,
+    string ConfirmationNumber,
+    string GuestName,
+    string RoomName,
+    string RoomCategory,
+    DateOnly CheckInDate,
+    DateOnly CheckOutDate,
+    string ReviewUrl
+);
+
+public enum SecurityAlertType
+{
+    PasswordChanged,
+    EmailChanged,
+    AccountDeleted
+}
+
+public sealed record SecurityAlertEmailPayload(
+    string RecipientName,
+    SecurityAlertType AlertType,
+    string Details,
+    DateTime OccurredAtUtc,
+    string? OldEmail = null,
+    string? NewEmail = null,
+    string? ActionUrl = null
+);
+
 public interface IEmailService
 {
     Task SendEmailAsync(
@@ -24,5 +100,31 @@ public interface IEmailService
         string guestName,
         string subject,
         string replyMessage,
+        CancellationToken cancellationToken = default);
+
+    Task SendPromotionalOfferAsync(
+        string toEmail,
+        string guestName,
+        OfferEmailPayload offer,
+        CancellationToken cancellationToken = default);
+
+    Task SendBookingConfirmationAsync(
+        string toEmail,
+        BookingEmailPayload booking,
+        CancellationToken cancellationToken = default);
+
+    Task SendBookingCancellationAsync(
+        string toEmail,
+        BookingCancellationEmailPayload cancellation,
+        CancellationToken cancellationToken = default);
+
+    Task SendReviewReminderAsync(
+        string toEmail,
+        ReviewReminderEmailPayload reminder,
+        CancellationToken cancellationToken = default);
+
+    Task SendSecurityAlertAsync(
+        string toEmail,
+        SecurityAlertEmailPayload alert,
         CancellationToken cancellationToken = default);
 }

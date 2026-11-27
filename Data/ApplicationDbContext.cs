@@ -30,6 +30,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<RoomServiceOrder> RoomServiceOrders { get; set; }
         public DbSet<InventoryItem> InventoryItems { get; set; }
         public DbSet<FoodItem> FoodItems { get; set; }
+        public DbSet<PushSubscription> PushSubscriptions { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -157,6 +158,19 @@ namespace Hotel_Management_System_Backend_dotNet.Data
 
                 entity.HasIndex(p => p.UserId)
                     .IsUnique();
+            });
+
+            builder.Entity<PushSubscription>(entity =>
+            {
+                entity.HasKey(ps => ps.Id);
+
+                entity.HasOne(ps => ps.User)
+                    .WithMany()
+                    .HasForeignKey(ps => ps.UserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                entity.HasIndex(ps => ps.UserId);
+                entity.HasIndex(ps => ps.Endpoint);
             });
         }
 

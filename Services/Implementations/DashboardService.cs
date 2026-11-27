@@ -840,5 +840,156 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                 PendingActions = pendingActions
             };
         }
+
+        public async Task<DashboardSearchResponseDto> SearchAsync(
+            string? query,
+            CancellationToken cancellationToken = default)
+        {
+            var term = query?.Trim();
+            if (string.IsNullOrWhiteSpace(term))
+            {
+                return new DashboardSearchResponseDto();
+            }
+
+            var lower = term.ToLowerInvariant();
+            var isRoomNumber = int.TryParse(term, out var roomNum);
+            var cleanConfTerm = lower.StartsWith("vel-") ? lower[4..] : lower;
+
+            // 1. Rooms (up to 3)
+            var matchedRooms = await _dbContext.Rooms
+                .AsNoTracking()
+                .Where(r =>
+                    r.Name.ToLower().Contains(lower) ||
+                    r.Category.ToLower().Contains(lower) ||
+                    r.Status.ToLower().Contains(lower) ||
+                    (isRoomNumber && r.RoomNumber == roomNum) ||
+                    r.RoomNumber.ToString().Contains(lower))
+                .OrderBy(r => r.RoomNumber)
+                .Take(3)
+                .Select(r => new RoomSearchResultDto
+                {
+                    Id = r.Id.ToString(),
+                    RoomNumber = r.RoomNumber,
+                    Name = r.Name,
+                    Category = r.Category,
+                    Floor = r.Floor,
+                    Status = r.Status,
+                    Price = r.Price
+                })
+                .ToListAsync(cancellationToken);
+
+            // 2. Reservations (up to 3)
+            var bookingCandidates = await _dbContext.Bookings
+                .AsNoTracking()
+                .Include(b => b.Room)
+                .Where(b =>
+                    b.GuestName.ToLower().Contains(lower) ||
+                    b.GuestEmail.ToLower().Contains(lower) ||
+                    b.GuestPhone.ToLower().Contains(lower) ||
+                    (b.TransactionId != null && b.TransactionId.ToLower().Contains(lower)) ||
+                    (b.Room != null && (b.Room.Name.ToLower().Contains(lower) || b.Room.RoomNumber.ToString().Contains(lower))) ||
+                    b.Id.ToString().ToLower().StartsWith(cleanConfTerm))
+                .OrderByDescending(b => b.CreatedAt)
+                .Take(3)
+                .ToListAsync(cancellationToken);
+
+            var matchedReservations = bookingCandidates.Select(b => new ReservationSearchResultDto
+            {
+                Id = b.Id.ToString(),
+                ConfirmationNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}",
+                GuestName = b.GuestName,
+                GuestEmail = b.GuestEmail,
+                RoomNumber = b.Room?.RoomNumber,
+                RoomName = b.Room?.Name ?? "Room",
+                CheckInDate = b.CheckInDate,
+                CheckOutDate = b.CheckOutDate,
+                Status = b.Status.ToString()
+            }).ToList();
+
+            // 3. Guests (up to 3) - merge registered Guests & booking guests, deduplicated by email
+            var guestRoleIds = await _dbContext.Roles
+                .Where(r => r.Name == Roles.Guest)
+                .Select(r => r.Id)
+                .ToListAsync(cancellationToken);
+
+            var guestUserIds = guestRoleIds.Count > 0
+                ? await _dbContext.UserRoles
+                    .Where(ur => guestRoleIds.Contains(ur.RoleId))
+                    .Select(ur => ur.UserId)
+                    .ToListAsync(cancellationToken)
+                : new List<string>();
+
+            var matchedGuestUsers = await _dbContext.Users
+                .AsNoTracking()
+                .Where(u => guestUserIds.Contains(u.Id) &&
+                            (u.FullName.ToLower().Contains(lower) ||
+                             (u.Email != null && u.Email.ToLower().Contains(lower)) ||
+                             (u.PhoneNumber != null && u.PhoneNumber.ToLower().Contains(lower))))
+                .Take(6)
+                .ToListAsync(cancellationToken);
+
+            var guestBookings = await _dbContext.Bookings
+                .AsNoTracking()
+                .Where(b =>
+                    b.GuestName.ToLower().Contains(lower) ||
+                    b.GuestEmail.ToLower().Contains(lower) ||
+                    b.GuestPhone.ToLower().Contains(lower))
+                .OrderByDescending(b => b.CreatedAt)
+                .Take(12)
+                .ToListAsync(cancellationToken);
+
+            var guestMap = new Dictionary<string, GuestSearchResultDto>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var u in matchedGuestUsers)
+            {
+                var key = (u.Email ?? u.Id).Trim();
+                if (!guestMap.ContainsKey(key))
+                {
+                    guestMap[key] = new GuestSearchResultDto
+                    {
+                        Id = u.Id,
+                        FullName = u.FullName,
+                        Email = u.Email ?? string.Empty,
+                        PhoneNumber = u.PhoneNumber,
+                        BookingsCount = 0
+                    };
+                }
+            }
+
+            foreach (var b in guestBookings)
+            {
+                var key = !string.IsNullOrWhiteSpace(b.GuestEmail) ? b.GuestEmail.Trim() : b.GuestName.Trim();
+                if (!guestMap.TryGetValue(key, out var existing))
+                {
+                    guestMap[key] = new GuestSearchResultDto
+                    {
+                        Id = b.UserId,
+                        FullName = b.GuestName,
+                        Email = b.GuestEmail,
+                        PhoneNumber = b.GuestPhone,
+                        BookingsCount = 1,
+                        LatestBookingId = b.Id.ToString()
+                    };
+                }
+                else
+                {
+                    existing.BookingsCount += 1;
+                    existing.LatestBookingId ??= b.Id.ToString();
+                    if (string.IsNullOrWhiteSpace(existing.PhoneNumber) && !string.IsNullOrWhiteSpace(b.GuestPhone))
+                    {
+                        existing.PhoneNumber = b.GuestPhone;
+                    }
+                }
+            }
+
+            var matchedGuests = guestMap.Values.Take(3).ToList();
+
+            return new DashboardSearchResponseDto
+            {
+                Guests = matchedGuests,
+                Rooms = matchedRooms,
+                Reservations = matchedReservations
+            };
+        }
     }
 }

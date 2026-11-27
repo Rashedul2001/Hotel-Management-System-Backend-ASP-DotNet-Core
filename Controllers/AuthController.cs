@@ -26,6 +26,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         IConfiguration configuration,
         IMemoryCache cache,
         IEmailService emailService,
+        INotificationDispatcher notificationDispatcher,
         ILogger<AuthController> logger) : ControllerBase
     {
         private readonly UserManager<ApplicationUser> _userManager = userManager;
@@ -36,6 +37,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly IMemoryCache _cache = cache;
         private readonly IEmailService _emailService = emailService;
         private readonly ILogger<AuthController> _logger = logger;
+        private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
 
 
         // ---------------------------------------------------------
@@ -739,8 +741,34 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
 
         // ---------------------------------------------------------
-        // GET CURRENT USER
+        // GET CURRENT USER / SILENT SESSION CHECK
         // ---------------------------------------------------------
+
+        [AllowAnonymous]
+        [HttpGet("session")]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> Session()
+        {
+            if (User.Identity?.IsAuthenticated != true)
+            {
+                return Ok(new { isAuthenticated = false, user = (object?)null });
+            }
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return Ok(new { isAuthenticated = false, user = (object?)null });
+            }
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user is null)
+            {
+                return Ok(new { isAuthenticated = false, user = (object?)null });
+            }
+
+            var userPayload = await BuildAuthUserDtoAsync(user);
+            return Ok(new { isAuthenticated = true, user = userPayload });
+        }
 
         [Authorize]
         [HttpGet("me")]
@@ -766,6 +794,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Unauthorized();
             }
 
+            var userPayload = await BuildAuthUserDtoAsync(user);
+            return Ok(userPayload);
+        }
+
+        private async Task<object> BuildAuthUserDtoAsync(ApplicationUser user)
+        {
             var roles =
                 await _userManager.GetRolesAsync(user);
 
@@ -780,7 +814,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .Select(d => d.Name)
                 .FirstOrDefaultAsync();
 
-            return Ok(new
+            return new
             {
                 id = user.Id,
                 fullName = user.FullName,
@@ -796,7 +830,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                         .Select(login => login.LoginProvider)
                         .Distinct()
                         .ToArray()
-            });
+            };
         }
 
 
@@ -910,6 +944,41 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 actorName: user.FullName,
                 actorId: user.Id
             );
+
+            if (!string.IsNullOrWhiteSpace(user.Email))
+            {
+                try
+                {
+                    await _emailService.SendSecurityAlertAsync(
+                        user.Email,
+                        new SecurityAlertEmailPayload(
+                            RecipientName: user.FullName,
+                            AlertType: SecurityAlertType.PasswordChanged,
+                            Details: hasPassword
+                                ? "Your Hotel Velora account password was changed from your profile security settings."
+                                : "An account password was created for your Hotel Velora profile.",
+                            OccurredAtUtc: DateTime.UtcNow,
+                            ActionUrl: $"{GetFrontendBaseUrl()}/profile"
+                        ));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to send password change security alert email to {Email}", user.Email);
+                }
+            }
+
+            await _notificationDispatcher.DispatchToUserAsync(
+                user.Id,
+                new NotificationDispatchRequest(
+                    Title: "Security Alert: Password Updated",
+                    Message: hasPassword
+                        ? "Your account password was just changed."
+                        : "A login password was added to your account.",
+                    Type: "warning",
+                    Link: "/profile"
+                ),
+                NotificationCategory.SecurityAlerts,
+                saveToDatabase: true);
 
             return Ok(new
             {

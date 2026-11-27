@@ -58,8 +58,10 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Profile
 
     public sealed class NotificationPreferencesDto
     {
+        public bool EmailNotificationsEnabled { get; set; } = true;
+        public bool PushNotificationsEnabled { get; set; } = true;
         public bool BookingUpdates { get; set; } = true;
-        public bool PromotionalOffers { get; set; }
+        public bool PromotionalOffers { get; set; } = true;
         public bool ReviewReminders { get; set; } = true;
         public bool SecurityAlerts { get; set; } = true;
     }

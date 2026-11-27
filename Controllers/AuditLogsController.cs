@@ -29,7 +29,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             if (!string.IsNullOrWhiteSpace(category) && category.ToLower() != "all")
             {
-                query = query.Where(a => a.Category.ToLower() == category.ToLower());
+                var categories = category
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(c => c.ToLowerInvariant())
+                    .ToList();
+
+                if (categories.Count > 0)
+                {
+                    query = query.Where(a => categories.Contains(a.Category.ToLower()));
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(action) && action.ToLower() != "all")

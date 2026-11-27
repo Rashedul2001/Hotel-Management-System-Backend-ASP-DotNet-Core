@@ -300,4 +300,45 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
         public string ActionLabel { get; set; } = string.Empty;
         public string ActionHref { get; set; } = string.Empty;
     }
+
+    public class DashboardSearchResponseDto
+    {
+        public List<GuestSearchResultDto> Guests { get; set; } = [];
+        public List<RoomSearchResultDto> Rooms { get; set; } = [];
+        public List<ReservationSearchResultDto> Reservations { get; set; } = [];
+    }
+
+    public class GuestSearchResultDto
+    {
+        public string Id { get; set; } = string.Empty;
+        public string FullName { get; set; } = string.Empty;
+        public string Email { get; set; } = string.Empty;
+        public string? PhoneNumber { get; set; }
+        public int BookingsCount { get; set; }
+        public string? LatestBookingId { get; set; }
+    }
+
+    public class RoomSearchResultDto
+    {
+        public string Id { get; set; } = string.Empty;
+        public int RoomNumber { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string Category { get; set; } = string.Empty;
+        public int Floor { get; set; }
+        public string Status { get; set; } = string.Empty;
+        public int Price { get; set; }
+    }
+
+    public class ReservationSearchResultDto
+    {
+        public string Id { get; set; } = string.Empty;
+        public string ConfirmationNumber { get; set; } = string.Empty;
+        public string GuestName { get; set; } = string.Empty;
+        public string GuestEmail { get; set; } = string.Empty;
+        public int? RoomNumber { get; set; }
+        public string RoomName { get; set; } = string.Empty;
+        public DateOnly CheckInDate { get; set; }
+        public DateOnly CheckOutDate { get; set; }
+        public string Status { get; set; } = string.Empty;
+    }
 }

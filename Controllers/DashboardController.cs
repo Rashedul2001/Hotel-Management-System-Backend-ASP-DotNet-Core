@@ -40,5 +40,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 });
             }
         }
+
+        [HttpGet("search")]
+        [Authorize(Policy = "StaffAccess")]
+        public async Task<ActionResult<DashboardSearchResponseDto>> Search(
+            [FromQuery] string? q,
+            CancellationToken cancellationToken)
+        {
+            var results = await _dashboardService.SearchAsync(q, cancellationToken);
+            return Ok(results);
+        }
     }
 }
