@@ -678,15 +678,34 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             if (booking.Room != null)
             {
                 booking.Room.Status = Statuses.Cleaning; // Standard housekeeping queue
+
+                // Automatic checkout turnover cleaning task
+                var existingCleaningTask = await _dbContext.HousekeepingTasks
+                    .FirstOrDefaultAsync(t => t.RoomId == booking.Room.Id && t.Status != "Clean", cancellationToken);
+
+                if (existingCleaningTask == null)
+                {
+                    _dbContext.HousekeepingTasks.Add(new HousekeepingTask
+                    {
+                        RoomId = booking.Room.Id,
+                        RoomNumber = booking.Room.RoomNumber,
+                        RoomCategory = booking.Room.Category ?? "Standard",
+                        Priority = "High",
+                        Status = "Pending",
+                        AssignedAttendant = "Housekeeping Staff",
+                        DueTime = DateTime.UtcNow.AddHours(2).ToString("HH:mm"),
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
             }
 
             _dbContext.Notifications.Add(new Notification
             {
                 Title = $"Check-Out Complete: {booking.GuestName}",
                 Message = $"Guest {booking.GuestName} checked out from Room #{booking.Room?.RoomNumber ?? 0}. Room is scheduled for Cleaning.",
-                Type = "booking",
-                Link = "/pms/front-desk",
-                TargetRole = "Staff",
+                Type = "housekeeping",
+                Link = "/pms/housekeeping",
+                TargetRole = Roles.HotelService,
                 CreatedAt = DateTime.UtcNow
             });
 
