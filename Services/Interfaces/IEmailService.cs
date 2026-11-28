@@ -127,4 +127,12 @@ public interface IEmailService
         string toEmail,
         SecurityAlertEmailPayload alert,
         CancellationToken cancellationToken = default);
+
+    Task SendWalkInWelcomeEmailAsync(
+        string toEmail,
+        string guestName,
+        string temporaryPassword,
+        string confirmationNumber,
+        string loginUrl,
+        CancellationToken cancellationToken = default);
 }

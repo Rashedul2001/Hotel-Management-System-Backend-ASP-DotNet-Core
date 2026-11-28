@@ -1,5 +1,6 @@
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -90,8 +91,46 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     Type: "booking",
                     Link: "/pms/reservations"
                 ),
-                targetRole: "Staff",
+                targetRole: Roles.FrontDeskManager,
                 saveToDatabase: true);
+        }
+
+        private async Task RecordBookingFinancePaymentAsync(Booking booking, string paymentMethod, string referenceId)
+        {
+            var alreadyLogged = await _dbContext.FinanceTransactions
+                .AnyAsync(ft => ft.ReferenceType == "Booking" && ft.ReferenceId == referenceId && ft.Type == "Income");
+
+            if (!alreadyLogged)
+            {
+                _dbContext.FolioPayments.Add(new FolioPayment
+                {
+                    BookingId = booking.Id,
+                    TransactionType = "Payment",
+                    PaymentMethod = paymentMethod,
+                    Amount = booking.TotalPrice,
+                    ReferenceNumber = referenceId,
+                    Notes = "Paid via SSLCommerz online payment gateway",
+                    PaidAt = DateTime.UtcNow,
+                    CreatedAt = DateTime.UtcNow
+                });
+
+                _dbContext.FinanceTransactions.Add(new FinanceTransaction
+                {
+                    Type = "Income",
+                    Category = "RoomBooking",
+                    Title = $"Room Booking VEL-{booking.Id.ToString()[..8].ToUpperInvariant()} — {booking.GuestName}",
+                    Description = $"Online payment for Room #{booking.Room?.RoomNumber ?? 0} ({booking.CheckInDate:MMM d} – {booking.CheckOutDate:MMM d})",
+                    Amount = booking.TotalPrice,
+                    PaymentMethod = paymentMethod,
+                    ReferenceType = "Booking",
+                    ReferenceId = referenceId,
+                    RecordedByUserId = booking.UserId,
+                    TransactionDate = DateTime.UtcNow,
+                    CreatedAt = DateTime.UtcNow
+                });
+
+                await _dbContext.SaveChangesAsync();
+            }
         }
 
         // =========================================================
@@ -130,8 +169,25 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     var order = await _dbContext.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == singleOrderId);
                     if (order != null)
                     {
+                        var wasPaid = string.Equals(order.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase);
                         order.PaymentStatus = "Paid";
                         order.PaymentMethod = paymentMethodStr;
+                        if (!wasPaid)
+                        {
+                            _dbContext.FinanceTransactions.Add(new FinanceTransaction
+                            {
+                                Type = "Income",
+                                Category = "RoomService",
+                                Title = $"Dining Order #{order.OrderNumber}",
+                                Description = $"SSLCommerz payment for {order.OrderCategory} ({order.Destination})",
+                                Amount = order.TotalAmount,
+                                PaymentMethod = paymentMethodStr,
+                                ReferenceType = "RoomServiceOrder",
+                                ReferenceId = order.Id.ToString(),
+                                TransactionDate = DateTime.UtcNow,
+                                CreatedAt = DateTime.UtcNow
+                            });
+                        }
                         await _dbContext.SaveChangesAsync();
 
                         await _auditService.LogAsync(
@@ -166,6 +222,19 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     {
                         o.PaymentStatus = "Paid";
                         o.PaymentMethod = paymentMethodStr;
+                        _dbContext.FinanceTransactions.Add(new FinanceTransaction
+                        {
+                            Type = "Income",
+                            Category = "RoomService",
+                            Title = $"Dining Order #{o.OrderNumber}",
+                            Description = $"SSLCommerz payment for {o.OrderCategory} ({o.Destination})",
+                            Amount = o.TotalAmount,
+                            PaymentMethod = paymentMethodStr,
+                            ReferenceType = "RoomServiceOrder",
+                            ReferenceId = o.Id.ToString(),
+                            TransactionDate = DateTime.UtcNow,
+                            CreatedAt = DateTime.UtcNow
+                        });
                     }
 
                     await _dbContext.SaveChangesAsync();
@@ -225,9 +294,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Redirect($"{GetFrontendBaseUrl()}/checkout?room={booking.RoomId}&error=payment_validation_failed");
             }
 
-            // Mark booking as Confirmed (idempotent check so IPN + redirect don't double-send notifications)
-            var wasPending = booking.Status == BookingStatus.PendingPayment;
-            booking.Status = BookingStatus.Confirmed;
+            // Mark booking Paid/Confirmed without downgrading CheckedIn pay-later walk-ins
+            var shouldNotify = booking.Status == BookingStatus.PendingPayment;
+            var wasUnpaid = !booking.PaidAt.HasValue;
+            if (booking.Status == BookingStatus.PendingPayment)
+            {
+                booking.Status = BookingStatus.Confirmed;
+            }
             booking.PaidAt ??= DateTime.UtcNow;
             booking.BankTransactionId = string.IsNullOrWhiteSpace(bankTranId) ? valId : bankTranId;
             booking.PaymentMethod = string.IsNullOrWhiteSpace(cardType) ? "SSLCommerz" : $"SSLCommerz ({cardType})";
@@ -235,7 +308,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync();
 
-            if (wasPending)
+            if (wasUnpaid)
+            {
+                await RecordBookingFinancePaymentAsync(booking, booking.PaymentMethod, valId);
+            }
+
+            if (shouldNotify)
             {
                 await DispatchBookingConfirmedNotificationsAsync(booking);
             }
@@ -359,19 +437,28 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 var booking = await _dbContext.Bookings
                     .Include(b => b.Room)
                     .FirstOrDefaultAsync(b => b.Id == bookingId);
-                if (booking is not null && booking.Status == BookingStatus.PendingPayment)
+                if (booking is not null && (!booking.PaidAt.HasValue || booking.Status == BookingStatus.PendingPayment))
                 {
                     var validation = await _sslCommerzService.ValidatePaymentAsync(valId);
                     if (string.Equals(validation.Status, "VALID", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(validation.Status, "VALIDATED", StringComparison.OrdinalIgnoreCase))
                     {
-                        booking.Status = BookingStatus.Confirmed;
-                        booking.PaidAt = DateTime.UtcNow;
+                        var wasPending = booking.Status == BookingStatus.PendingPayment;
+                        var wasUnpaid = !booking.PaidAt.HasValue;
+                        if (wasPending) booking.Status = BookingStatus.Confirmed;
+                        booking.PaidAt ??= DateTime.UtcNow;
                         booking.BankTransactionId = valId;
                         booking.PaymentMethod = "SSLCommerz";
                         booking.UpdatedAt = DateTime.UtcNow;
                         await _dbContext.SaveChangesAsync();
-                        await DispatchBookingConfirmedNotificationsAsync(booking);
+                        if (wasUnpaid)
+                        {
+                            await RecordBookingFinancePaymentAsync(booking, booking.PaymentMethod, valId);
+                        }
+                        if (wasPending)
+                        {
+                            await DispatchBookingConfirmedNotificationsAsync(booking);
+                        }
                     }
                 }
             }

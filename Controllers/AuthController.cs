@@ -122,6 +122,26 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             }
 
+            // Automatically link any prior walk-in/guest bookings created with this email before account registration
+            var normalizedEmail = user.Email?.Trim().ToLowerInvariant();
+            if (!string.IsNullOrWhiteSpace(normalizedEmail))
+            {
+                var orphanWalkInBookings = await _dbContext.Bookings
+                    .Where(b => b.GuestEmail.ToLower() == normalizedEmail &&
+                                b.BookingSource != "Website" &&
+                                b.UserId != user.Id)
+                    .ToListAsync();
+
+                if (orphanWalkInBookings.Count > 0)
+                {
+                    foreach (var ob in orphanWalkInBookings)
+                    {
+                        ob.UserId = user.Id;
+                    }
+                    await _dbContext.SaveChangesAsync();
+                }
+            }
+
             // Automatically log the newly registered user in.
             var signInResult = await _signInManager.PasswordSignInAsync(
                 user,

@@ -95,7 +95,7 @@ public class OffersController(
     }
 
     [HttpGet("all")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<ActionResult<List<OfferDto>>> GetAllOffers(CancellationToken cancellationToken)
     {
         await CleanupExpiredOffersAsync(cancellationToken);
@@ -164,7 +164,7 @@ public class OffersController(
     }
 
     [HttpPost]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     [Consumes("multipart/form-data")]
     public async Task<ActionResult<OfferDto>> CreateOffer(
         [FromForm] CreateOfferRequest req,
@@ -297,7 +297,7 @@ public class OffersController(
     }
 
     [HttpPut("{id:int}")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     [Consumes("multipart/form-data")]
     public async Task<ActionResult<OfferDto>> UpdateOffer(
         int id,
@@ -396,7 +396,7 @@ public class OffersController(
     }
 
     [HttpPatch("{id:int}/status")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> ToggleStatus(int id, [FromBody] ToggleStatusRequest req, CancellationToken cancellationToken)
     {
         var offer = await _context.Offers.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
@@ -426,7 +426,7 @@ public class OffersController(
     }
 
     [HttpDelete("{id:int}")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> DeleteOffer(int id, CancellationToken cancellationToken)
     {
         var offer = await _context.Offers.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);

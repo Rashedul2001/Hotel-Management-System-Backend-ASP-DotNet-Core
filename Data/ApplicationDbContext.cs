@@ -29,8 +29,16 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<MaintenanceWorkOrder> MaintenanceWorkOrders { get; set; }
         public DbSet<RoomServiceOrder> RoomServiceOrders { get; set; }
         public DbSet<InventoryItem> InventoryItems { get; set; }
+        public DbSet<InventoryMovement> InventoryMovements { get; set; }
         public DbSet<FoodItem> FoodItems { get; set; }
         public DbSet<PushSubscription> PushSubscriptions { get; set; }
+        public DbSet<StaffTask> StaffTasks { get; set; }
+        public DbSet<LostAndFoundItem> LostAndFoundItems { get; set; }
+        public DbSet<FundRequest> FundRequests { get; set; }
+        public DbSet<FinanceTransaction> FinanceTransactions { get; set; }
+        public DbSet<SalaryPayment> SalaryPayments { get; set; }
+        public DbSet<FolioCharge> FolioCharges { get; set; }
+        public DbSet<FolioPayment> FolioPayments { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -171,6 +179,113 @@ namespace Hotel_Management_System_Backend_dotNet.Data
 
                 entity.HasIndex(ps => ps.UserId);
                 entity.HasIndex(ps => ps.Endpoint);
+            });
+
+            builder.Entity<StaffTask>(entity =>
+            {
+                entity.HasKey(t => t.Id);
+                entity.HasOne(t => t.Department)
+                    .WithMany()
+                    .HasForeignKey(t => t.DepartmentId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasOne(t => t.AssignedToUser)
+                    .WithMany()
+                    .HasForeignKey(t => t.AssignedToUserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(t => t.AssignedByUser)
+                    .WithMany()
+                    .HasForeignKey(t => t.AssignedByUserId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasIndex(t => t.AssignedToUserId);
+                entity.HasIndex(t => t.Status);
+            });
+
+            builder.Entity<LostAndFoundItem>(entity =>
+            {
+                entity.HasKey(l => l.Id);
+                entity.HasOne(l => l.Room)
+                    .WithMany()
+                    .HasForeignKey(l => l.RoomId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasIndex(l => l.Status);
+            });
+
+            builder.Entity<InventoryItem>(entity =>
+            {
+                entity.HasKey(i => i.Id);
+                entity.HasOne(i => i.Department)
+                    .WithMany()
+                    .HasForeignKey(i => i.DepartmentId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasIndex(i => i.DepartmentScope);
+            });
+
+            builder.Entity<InventoryMovement>(entity =>
+            {
+                entity.HasKey(m => m.Id);
+                entity.HasOne(m => m.InventoryItem)
+                    .WithMany()
+                    .HasForeignKey(m => m.InventoryItemId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(m => m.InventoryItemId);
+            });
+
+            builder.Entity<FundRequest>(entity =>
+            {
+                entity.HasKey(f => f.Id);
+                entity.HasIndex(f => f.RequestCode).IsUnique();
+                entity.HasOne(f => f.Department)
+                    .WithMany()
+                    .HasForeignKey(f => f.DepartmentId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasOne(f => f.RequestedByUser)
+                    .WithMany()
+                    .HasForeignKey(f => f.RequestedByUserId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasIndex(f => f.Status);
+            });
+
+            builder.Entity<FinanceTransaction>(entity =>
+            {
+                entity.HasKey(ft => ft.Id);
+                entity.HasOne(ft => ft.Department)
+                    .WithMany()
+                    .HasForeignKey(ft => ft.DepartmentId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasIndex(ft => ft.Type);
+                entity.HasIndex(ft => ft.Category);
+                entity.HasIndex(ft => ft.TransactionDate);
+            });
+
+            builder.Entity<SalaryPayment>(entity =>
+            {
+                entity.HasKey(sp => sp.Id);
+                entity.HasOne(sp => sp.StaffMember)
+                    .WithMany()
+                    .HasForeignKey(sp => sp.StaffMemberId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(sp => sp.PayPeriod);
+                entity.HasIndex(sp => sp.StaffMemberId);
+            });
+
+            builder.Entity<FolioCharge>(entity =>
+            {
+                entity.HasKey(fc => fc.Id);
+                entity.HasOne(fc => fc.Booking)
+                    .WithMany(b => b.FolioCharges)
+                    .HasForeignKey(fc => fc.BookingId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(fc => fc.BookingId);
+            });
+
+            builder.Entity<FolioPayment>(entity =>
+            {
+                entity.HasKey(fp => fp.Id);
+                entity.HasOne(fp => fp.Booking)
+                    .WithMany(b => b.FolioPayments)
+                    .HasForeignKey(fp => fp.BookingId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(fp => fp.BookingId);
             });
         }
 

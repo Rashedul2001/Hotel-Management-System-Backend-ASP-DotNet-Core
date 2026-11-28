@@ -66,6 +66,7 @@ builder.Services.Configure<VapidSettings>(
 );
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddScoped<INotificationDispatcher, NotificationDispatcher>();
+builder.Services.AddScoped<IPmsAccessService, PmsAccessService>();
 
 builder.Services.Configure<SSLCommerzSettings>(
     builder.Configuration.GetSection("SSLCommerz")
@@ -531,29 +532,44 @@ builder.Services.ConfigureExternalCookie(options =>
 
 builder
     .Services.AddAuthorizationBuilder()
+    .AddPolicy("SuperAdminOnly", policy => policy.RequireRole(Roles.SuperAdmin))
     .AddPolicy("AdminOnly", policy => policy.RequireRole(Roles.SuperAdmin, Roles.Admin))
+    .AddPolicy("FinanceAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FinanceManager
+    ))
+    .AddPolicy("ManagerAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FrontDeskManager,
+        Roles.HotelServiceManager,
+        Roles.RestaurantManager,
+        Roles.FinanceManager
+    ))
     .AddPolicy("StaffAccess", policy => policy.RequireRole(
         Roles.SuperAdmin,
         Roles.Admin,
-        Roles.FrontDesk,
-        Roles.HotelService,
-        Roles.Restaurant,
+        Roles.FrontDeskManager,
+        Roles.HotelServiceManager,
+        Roles.RestaurantManager,
+        Roles.FinanceManager,
         Roles.Staff
     ))
     .AddPolicy("FrontDeskAccess", policy => policy.RequireRole(
         Roles.SuperAdmin,
         Roles.Admin,
-        Roles.FrontDesk
+        Roles.FrontDeskManager
     ))
     .AddPolicy("HotelServiceAccess", policy => policy.RequireRole(
         Roles.SuperAdmin,
         Roles.Admin,
-        Roles.HotelService
+        Roles.HotelServiceManager
     ))
     .AddPolicy("RestaurantAccess", policy => policy.RequireRole(
         Roles.SuperAdmin,
         Roles.Admin,
-        Roles.Restaurant
+        Roles.RestaurantManager
     ));
 
 // ---------------------------------------------------------
@@ -610,7 +626,7 @@ using (var scope = app.Services.CreateScope())
     var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
     var context = services.GetRequiredService<ApplicationDbContext>();
 
-    await RoleSeeder.SeedAsync(roleManager);
+    await RoleSeeder.SeedAsync(roleManager, userManager, context);
     await SuperAdminSeeder.SeedAsync(builder.Configuration, userManager, roleManager);
 
     if (app.Environment.IsDevelopment())

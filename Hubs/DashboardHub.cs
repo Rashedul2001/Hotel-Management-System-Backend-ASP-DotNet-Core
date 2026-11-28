@@ -65,12 +65,7 @@ namespace Hotel_Management_System_Backend_dotNet.Hubs
         private static bool IsStaff(ClaimsPrincipal? user)
         {
             if (user?.Identity?.IsAuthenticated != true) return false;
-            return user.IsInRole(Roles.SuperAdmin) ||
-                   user.IsInRole(Roles.Admin) ||
-                   user.IsInRole(Roles.FrontDesk) ||
-                   user.IsInRole(Roles.HotelService) ||
-                   user.IsInRole(Roles.Restaurant) ||
-                   user.IsInRole(Roles.Staff);
+            return Roles.PmsRoles.Any(role => user.IsInRole(role));
         }
     }
 }

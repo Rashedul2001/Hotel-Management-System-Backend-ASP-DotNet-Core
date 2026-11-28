@@ -22,6 +22,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         IAuditService auditService,
         IEmailService emailService,
         INotificationDispatcher notificationDispatcher,
+        IPmsAccessService pmsAccess,
         IConfiguration configuration,
         ILogger<UsersManagementController> logger) : ControllerBase
     {
@@ -31,10 +32,38 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly IAuditService _auditService = auditService;
         private readonly IEmailService _emailService = emailService;
         private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+        private readonly IPmsAccessService _pmsAccess = pmsAccess;
         private readonly IConfiguration _configuration = configuration;
         private readonly ILogger<UsersManagementController> _logger = logger;
 
         private string GetFrontendBaseUrl() => (_configuration["Frontend:BaseUrl"] ?? "http://localhost:3000").TrimEnd('/');
+
+        private async Task<(PmsCallerContext? caller, ApplicationUser? target, IList<string> targetRoles, IActionResult? errorResult)>
+            AuthorizeTargetMutationAsync(string targetId, IEnumerable<string>? requestedRoles = null)
+        {
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
+            if (caller is null || !caller.IsAdmin)
+            {
+                return (caller, null, Array.Empty<string>(), Forbid());
+            }
+
+            var target = await _userManager.FindByIdAsync(targetId);
+            if (target is null)
+            {
+                return (caller, null, Array.Empty<string>(), NotFound(new { message = $"User with ID '{targetId}' was not found." }));
+            }
+
+            var targetRoles = await _userManager.GetRolesAsync(target);
+            if (!_pmsAccess.CanModifyTargetRoles(caller, targetRoles, requestedRoles))
+            {
+                return (caller, target, targetRoles, StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    message = "Admin accounts cannot edit, reassign, suspend, or delete SuperAdmin accounts."
+                }));
+            }
+
+            return (caller, target, targetRoles, null);
+        }
 
         // GET: api/users-management
         [HttpGet]
@@ -79,6 +108,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .Where(s => s.UserId != null && userIds.Contains(s.UserId))
                 .ToListAsync();
 
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var result = new List<ManagedUserDto>();
 
             foreach (var user in users)
@@ -95,6 +125,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
                 var linkedStaff = staffMembers.FirstOrDefault(s => s.UserId == user.Id);
                 var isLockedOut = user.LockoutEnd.HasValue && user.LockoutEnd > DateTimeOffset.UtcNow;
+                var isSuperAdminUser = roles.Any(r => r.Equals(Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase));
 
                 result.Add(new ManagedUserDto
                 {
@@ -111,6 +142,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     LinkedStaffId = linkedStaff?.Id,
                     LinkedStaffCode = linkedStaff?.StaffCode,
                     DesignationTitle = linkedStaff?.Designation?.Title,
+                    IsProtectedSuperAdmin = isSuperAdminUser && caller?.IsSuperAdmin != true,
                     IsActive = !isLockedOut,
                     PhoneNumberConfirmed = user.PhoneNumberConfirmed,
                     EmailConfirmed = user.EmailConfirmed,
@@ -133,6 +165,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpGet("{id}")]
         public async Task<IActionResult> GetUserById(string id)
         {
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var user = await _dbContext.Users
                 .Include(u => u.Department)
                 .Include(u => u.Profile)
@@ -150,6 +183,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .FirstOrDefaultAsync(s => s.UserId == user.Id);
 
             var isLockedOut = user.LockoutEnd.HasValue && user.LockoutEnd > DateTimeOffset.UtcNow;
+            var isSuperAdminUser = roles.Any(r => r.Equals(Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase));
 
             return Ok(new ManagedUserDto
             {
@@ -166,6 +200,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 LinkedStaffId = linkedStaff?.Id,
                 LinkedStaffCode = linkedStaff?.StaffCode,
                 DesignationTitle = linkedStaff?.Designation?.Title,
+                IsProtectedSuperAdmin = isSuperAdminUser && caller?.IsSuperAdmin != true,
                 IsActive = !isLockedOut,
                 PhoneNumberConfirmed = user.PhoneNumberConfirmed,
                 EmailConfirmed = user.EmailConfirmed,
@@ -182,6 +217,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             if (!ModelState.IsValid)
             {
                 return BadRequest(ModelState);
+            }
+
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
+            var requestedRoles = dto.Roles != null && dto.Roles.Count > 0 ? dto.Roles : new List<string> { Roles.Staff };
+            if (caller?.IsSuperAdmin != true &&
+                requestedRoles.Any(r => string.Equals(r, Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase)))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Only SuperAdmin can assign the SuperAdmin role." });
             }
 
             var email = dto.Email.Trim().ToLower();
@@ -215,7 +258,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             // Assign roles
-            var rolesToAssign = dto.Roles != null && dto.Roles.Count > 0 ? dto.Roles : new List<string> { Roles.Staff };
+            var rolesToAssign = requestedRoles;
             foreach (var r in rolesToAssign.Distinct())
             {
                 if (await _roleManager.RoleExistsAsync(r))
@@ -231,6 +274,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 if (staff != null)
                 {
                     staff.UserId = user.Id;
+                    if (!string.IsNullOrWhiteSpace(user.DepartmentId))
+                    {
+                        staff.DepartmentId = user.DepartmentId;
+                    }
                     staff.UpdatedAt = DateTime.UtcNow;
                     await _dbContext.SaveChangesAsync();
                 }
@@ -257,10 +304,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(ModelState);
             }
 
-            var user = await _userManager.FindByIdAsync(id);
-            if (user == null)
+            var (_, user, _, authErr) = await AuthorizeTargetMutationAsync(id);
+            if (authErr != null || user == null)
             {
-                return NotFound(new { message = $"User with ID '{id}' was not found." });
+                return authErr!;
             }
 
             var oldValues = new { user.Email, user.FullName, user.PhoneNumber, user.DepartmentId, IsActive = user.LockoutEnd == null };
@@ -300,10 +347,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "Failed to update user.", errors = updateResult.Errors.Select(e => e.Description) });
             }
 
-            // Update Staff linkage
+            // Update Staff linkage and keep department/contact fields synchronized
             if (!string.IsNullOrWhiteSpace(dto.LinkedStaffId))
             {
-                // Unlink old staff members
                 var oldStaff = await _dbContext.StaffMembers.Where(s => s.UserId == id).ToListAsync();
                 foreach (var s in oldStaff)
                 {
@@ -314,9 +360,23 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 if (targetStaff != null)
                 {
                     targetStaff.UserId = id;
+                    targetStaff.Email = user.Email ?? targetStaff.Email;
+                    targetStaff.DepartmentId = user.DepartmentId ?? targetStaff.DepartmentId;
                     targetStaff.UpdatedAt = DateTime.UtcNow;
                 }
                 await _dbContext.SaveChangesAsync();
+            }
+            else
+            {
+                var linked = await _dbContext.StaffMembers.FirstOrDefaultAsync(s => s.UserId == id);
+                if (linked != null)
+                {
+                    linked.Email = user.Email ?? linked.Email;
+                    if (!string.IsNullOrWhiteSpace(user.PhoneNumber)) linked.Phone = user.PhoneNumber;
+                    linked.DepartmentId = user.DepartmentId;
+                    linked.UpdatedAt = DateTime.UtcNow;
+                    await _dbContext.SaveChangesAsync();
+                }
             }
 
             await _auditService.LogAsync(
@@ -372,13 +432,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPost("{id}/roles")]
         public async Task<IActionResult> AssignRoles(string id, [FromBody] AssignUserRolesRequestDto dto)
         {
-            var user = await _userManager.FindByIdAsync(id);
-            if (user == null)
+            var (_, user, currentRoles, authErr) = await AuthorizeTargetMutationAsync(id, dto.Roles);
+            if (authErr != null || user == null)
             {
-                return NotFound(new { message = $"User with ID '{id}' was not found." });
+                return authErr!;
             }
-
-            var currentRoles = await _userManager.GetRolesAsync(user);
 
             // Remove from current roles
             if (currentRoles.Count > 0)
@@ -421,15 +479,23 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPost("{id}/department")]
         public async Task<IActionResult> AssignDepartment(string id, [FromBody] AssignUserDepartmentRequestDto dto)
         {
-            var user = await _userManager.FindByIdAsync(id);
-            if (user == null)
+            var (_, user, _, authErr) = await AuthorizeTargetMutationAsync(id);
+            if (authErr != null || user == null)
             {
-                return NotFound(new { message = $"User with ID '{id}' was not found." });
+                return authErr!;
             }
 
             var oldDeptId = user.DepartmentId;
             user.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId;
             await _userManager.UpdateAsync(user);
+
+            var linkedStaff = await _dbContext.StaffMembers.FirstOrDefaultAsync(s => s.UserId == id);
+            if (linkedStaff != null)
+            {
+                linkedStaff.DepartmentId = user.DepartmentId;
+                linkedStaff.UpdatedAt = DateTime.UtcNow;
+                await _dbContext.SaveChangesAsync();
+            }
 
             await _auditService.LogAsync(
                 action: "AssignDepartment",
@@ -453,10 +519,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "Password must be at least 6 characters long." });
             }
 
-            var user = await _userManager.FindByIdAsync(id);
-            if (user == null)
+            var (_, user, _, authErr) = await AuthorizeTargetMutationAsync(id);
+            if (authErr != null || user == null)
             {
-                return NotFound(new { message = $"User with ID '{id}' was not found." });
+                return authErr!;
             }
 
             var token = await _userManager.GeneratePasswordResetTokenAsync(user);
@@ -513,10 +579,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPatch("{id}/status")]
         public async Task<IActionResult> ToggleStatus(string id, [FromBody] ToggleUserStatusRequestDto dto)
         {
-            var user = await _userManager.FindByIdAsync(id);
-            if (user == null)
+            var (_, user, _, authErr) = await AuthorizeTargetMutationAsync(id);
+            if (authErr != null || user == null)
             {
-                return NotFound(new { message = $"User with ID '{id}' was not found." });
+                return authErr!;
             }
 
             var wasActive = user.LockoutEnd == null;
@@ -554,10 +620,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPost("{id}/verify-phone")]
         public async Task<IActionResult> VerifyPhone(string id, [FromBody] VerifyPhoneRequestDto? req)
         {
-            var user = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == id);
-            if (user == null)
+            var (_, user, _, authErr) = await AuthorizeTargetMutationAsync(id);
+            if (authErr != null || user == null)
             {
-                return NotFound(new { message = $"User with ID '{id}' was not found." });
+                return authErr!;
             }
 
             var nextState = req?.Verified ?? !user.PhoneNumberConfirmed;
@@ -586,19 +652,18 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpDelete("{id}")]
         public async Task<IActionResult> DeleteUser(string id)
         {
-            var user = await _userManager.FindByIdAsync(id);
-            if (user == null)
-            {
-                return NotFound(new { message = $"User with ID '{id}' was not found." });
-            }
-
             var currentUserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             if (currentUserId == id)
             {
                 return BadRequest(new { message = "You cannot delete your own logged-in user account." });
             }
 
-            var roles = await _userManager.GetRolesAsync(user);
+            var (_, user, roles, authErr) = await AuthorizeTargetMutationAsync(id);
+            if (authErr != null || user == null)
+            {
+                return authErr!;
+            }
+
             if (roles.Contains(Roles.SuperAdmin))
             {
                 var superAdmins = await _userManager.GetUsersInRoleAsync(Roles.SuperAdmin);

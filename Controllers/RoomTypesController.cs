@@ -123,7 +123,7 @@ public class RoomTypesController(
     }
 
     [HttpPost]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<ActionResult<RoomTypeDto>> CreateRoomType(
         [FromBody] CreateOrUpdateRoomTypeDto dto,
         CancellationToken cancellationToken)
@@ -181,7 +181,7 @@ public class RoomTypesController(
     }
 
     [HttpPut("{id:int}")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<ActionResult<RoomTypeDto>> UpdateRoomType(
         int id,
         [FromBody] CreateOrUpdateRoomTypeDto dto,
@@ -271,7 +271,7 @@ public class RoomTypesController(
     }
 
     [HttpDelete("{id:int}")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> DeleteRoomType(int id, CancellationToken cancellationToken)
     {
         var roomType = await _context.RoomTypes

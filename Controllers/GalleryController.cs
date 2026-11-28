@@ -121,7 +121,7 @@ public class GalleryController(
     }
 
     [HttpPost]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> CreateImage(
         [FromForm] IFormFile? file,
@@ -218,7 +218,7 @@ public class GalleryController(
     }
 
     [HttpPut("{id:int}")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> UpdateImage(
         int id,
         [FromForm] IFormFile? file,
@@ -317,7 +317,7 @@ public class GalleryController(
     }
 
     [HttpDelete("{id:int}")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> DeleteImage(int id, CancellationToken cancellationToken)
     {
         var image = await _context.GalleryImages.FirstOrDefaultAsync(g => g.Id == id, cancellationToken);

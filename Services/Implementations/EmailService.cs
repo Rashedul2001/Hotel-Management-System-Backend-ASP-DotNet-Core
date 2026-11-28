@@ -434,6 +434,35 @@ public sealed class EmailService : IEmailService
         return SendEmailAsync(toEmail, $"[Hotel Velora Security Alert] {headline}", htmlBody, cancellationToken);
     }
 
+    public Task SendWalkInWelcomeEmailAsync(
+        string toEmail,
+        string guestName,
+        string temporaryPassword,
+        string confirmationNumber,
+        string loginUrl,
+        CancellationToken cancellationToken = default)
+    {
+        var safeName = System.Net.WebUtility.HtmlEncode(guestName);
+        var safeEmail = System.Net.WebUtility.HtmlEncode(toEmail);
+        var safePassword = System.Net.WebUtility.HtmlEncode(temporaryPassword);
+        var safeConf = System.Net.WebUtility.HtmlEncode(confirmationNumber);
+        var safeUrl = System.Net.WebUtility.HtmlEncode(loginUrl);
+
+        var body = $@"
+<p style=""margin:0 0 14px;"">Dear <strong>{safeName}</strong>,</p>
+<p style=""margin:0 0 14px;"">Welcome to <strong>Hotel Velora</strong>! A guest portal account has been created for your reservation <strong>#{safeConf}</strong> so you can view your booking details, check your folio, and settle any remaining balance online.</p>
+<div style=""background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin:16px 0;"">
+  <div style=""font-size:13px;color:#475569;margin-bottom:6px;""><strong>Portal Login Credentials</strong></div>
+  <div style=""font-size:14px;color:#0f172a;margin-bottom:4px;"">Email: <strong>{safeEmail}</strong></div>
+  <div style=""font-size:14px;color:#0f172a;"">Temporary Password: <code style=""background:#e2e8f0;padding:2px 6px;border-radius:4px;"">{safePassword}</code></div>
+</div>
+<p style=""margin:0 0 18px;font-size:13px;color:#64748b;"">For your security, please sign in and update your password from your Profile settings.</p>
+<p style=""margin:0;""><a href=""{safeUrl}"" style=""display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:10px;"">Sign In to Your Guest Portal</a></p>";
+
+        var htmlBody = BuildVeloraEmailHtml("Guest Portal", $"Welcome to Hotel Velora (#{safeConf})", body, "#0f172a");
+        return SendEmailAsync(toEmail, $"Welcome to Hotel Velora — Reservation #{safeConf}", htmlBody, cancellationToken);
+    }
+
     public async Task SendEmailAsync(
         string toEmail,
         string subject,

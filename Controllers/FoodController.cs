@@ -19,13 +19,55 @@ public class FoodController(
     UserManager<ApplicationUser> userManager,
     ISSLCommerzService sslCommerzService,
     IAuditService auditService,
+    IPmsAccessService pmsAccessService,
+    INotificationDispatcher notificationDispatcher,
     ILogger<FoodController> logger) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly UserManager<ApplicationUser> _userManager = userManager;
     private readonly ISSLCommerzService _sslCommerzService = sslCommerzService;
     private readonly IAuditService _auditService = auditService;
+    private readonly IPmsAccessService _pmsAccessService = pmsAccessService;
+    private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
     private readonly ILogger<FoodController> _logger = logger;
+
+    private async Task<(bool Allowed, PmsCallerContext? Caller)> EnsureRestaurantAccessAsync(CancellationToken ct)
+    {
+        var caller = await _pmsAccessService.GetCallerContextAsync(User, ct);
+        if (caller is null) return (false, null);
+        if (caller.IsAdmin || caller.IsRestaurantManager) return (true, caller);
+        if (caller.IsStaff && caller.CanAccessDepartmentScope("Restaurant")) return (true, caller);
+        return (false, caller);
+    }
+
+    private async Task EnsurePaidRoomServiceFinanceTransactionAsync(RoomServiceOrder order, string? userId, CancellationToken ct)
+    {
+        if (!string.Equals(order.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(order.PaymentMethod, "RoomCharge", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var refId = order.Id.ToString();
+        var exists = await _context.FinanceTransactions.AnyAsync(
+            t => t.ReferenceType == "RoomServiceOrder" && t.ReferenceId == refId, ct);
+        if (!exists && order.TotalAmount > 0m)
+        {
+            _context.FinanceTransactions.Add(new FinanceTransaction
+            {
+                Type = "Income",
+                Category = "RoomService",
+                Title = $"Room Service #{order.OrderNumber} — {order.Destination}",
+                Description = order.ItemsSummary,
+                Amount = order.TotalAmount,
+                PaymentMethod = string.IsNullOrWhiteSpace(order.PaymentMethod) ? "Cash" : order.PaymentMethod,
+                ReferenceType = "RoomServiceOrder",
+                ReferenceId = refId,
+                RecordedByUserId = userId,
+                TransactionDate = DateTime.UtcNow
+            });
+        }
+    }
 
     // =========================================================
     // 1. GET MENU ITEMS
@@ -452,19 +494,14 @@ public class FoodController(
             return Unauthorized();
         }
 
-        var isStaffOrAdmin = User.IsInRole(Roles.Admin) ||
-                             User.IsInRole(Roles.SuperAdmin) ||
-                             User.IsInRole(Roles.Restaurant) ||
-                             User.IsInRole(Roles.HotelService) ||
-                             User.IsInRole(Roles.FrontDesk) ||
-                             User.IsInRole(Roles.Staff);
+        var (isRestaurantStaff, _) = await EnsureRestaurantAccessAsync(cancellationToken);
 
         var query = _context.RoomServiceOrders
             .AsNoTracking()
             .Include(o => o.Booking)
             .AsQueryable();
 
-        if (!isStaffOrAdmin)
+        if (!isRestaurantStaff)
         {
             query = query.Where(o => o.Booking != null && o.Booking.UserId == user.Id);
         }
@@ -533,9 +570,12 @@ public class FoodController(
     }
 
     [HttpPost("orders/create-manual")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.RestaurantManager},{Roles.Staff}")]
     public async Task<IActionResult> CreateManualOrder([FromBody] ManualOrderRequestDto dto, CancellationToken cancellationToken)
     {
+        var (allowed, caller) = await EnsureRestaurantAccessAsync(cancellationToken);
+        if (!allowed || caller is null) return Forbid();
+
         var orderNumber = $"ORD-{Random.Shared.Next(1000, 9999)}";
         var isDelivered = dto.Status.Equals("Delivered", StringComparison.OrdinalIgnoreCase);
 
@@ -568,6 +608,7 @@ public class FoodController(
         };
 
         _context.RoomServiceOrders.Add(order);
+        await EnsurePaidRoomServiceFinanceTransactionAsync(order, caller.UserId, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
 
         await _auditService.LogAsync(
@@ -585,9 +626,12 @@ public class FoodController(
     // 8.2 UPDATE FULL ORDER (PMS)
     // =========================================================
     [HttpPut("orders/{id:guid}")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.RestaurantManager},{Roles.Staff}")]
     public async Task<IActionResult> UpdateOrder(Guid id, [FromBody] ManualOrderRequestDto dto, CancellationToken cancellationToken)
     {
+        var (allowed, caller) = await EnsureRestaurantAccessAsync(cancellationToken);
+        if (!allowed || caller is null) return Forbid();
+
         var order = await _context.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
         if (order is null)
         {
@@ -625,6 +669,7 @@ public class FoodController(
             order.BookingId = dto.BookingId.Value;
         }
 
+        await EnsurePaidRoomServiceFinanceTransactionAsync(order, caller.UserId, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
 
         await _auditService.LogAsync(
@@ -642,7 +687,7 @@ public class FoodController(
     // 8.3 DELETE ORDER (PMS)
     // =========================================================
     [HttpDelete("orders/{id:guid}")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.RestaurantManager}")]
     public async Task<IActionResult> DeleteOrder(Guid id, CancellationToken cancellationToken)
     {
         var order = await _context.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
@@ -666,6 +711,93 @@ public class FoodController(
     }
 
     // =========================================================
+    // 8.4 RESTAURANT STAFF LIST & ORDER TASK DISPATCH
+    // =========================================================
+    [HttpGet("staff")]
+    [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.RestaurantManager},{Roles.Staff}")]
+    public async Task<IActionResult> GetRestaurantStaff(CancellationToken cancellationToken)
+    {
+        var (allowed, _) = await EnsureRestaurantAccessAsync(cancellationToken);
+        if (!allowed) return Forbid();
+
+        var staff = await _context.StaffMembers
+            .AsNoTracking()
+            .Include(s => s.Department)
+            .Where(s => s.Department != null &&
+                        (s.Department.Name.Contains("Restaurant") ||
+                         s.Department.Name.Contains("Food") ||
+                         s.Department.Name.Contains("Kitchen") ||
+                         s.Department.Name.Contains("Beverage")) &&
+                        s.Status == "Active")
+            .OrderBy(s => s.FirstName)
+            .Select(s => new
+            {
+                s.Id,
+                s.StaffCode,
+                s.UserId,
+                FullName = s.FirstName + " " + s.LastName,
+                s.Email,
+                s.Phone,
+                s.Shift
+            })
+            .ToListAsync(cancellationToken);
+
+        return Ok(staff);
+    }
+
+    public sealed class AssignOrderDto
+    {
+        [Required]
+        public string UserId { get; set; } = string.Empty;
+        public string? Notes { get; set; }
+    }
+
+    [HttpPost("orders/{id:guid}/assign")]
+    [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.RestaurantManager}")]
+    public async Task<IActionResult> AssignOrderTask(Guid id, [FromBody] AssignOrderDto dto, CancellationToken cancellationToken)
+    {
+        var caller = await _pmsAccessService.GetCallerContextAsync(User, cancellationToken);
+        if (caller is null) return Unauthorized();
+
+        var order = await _context.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
+        if (order is null) return NotFound(new { message = "Order not found." });
+
+        var assignee = await _userManager.FindByIdAsync(dto.UserId.Trim());
+        if (assignee is null) return NotFound(new { message = "Staff member account not found." });
+
+        var task = new StaffTask
+        {
+            Title = $"Deliver Order #{order.OrderNumber} -> {order.Destination}",
+            Description = string.IsNullOrWhiteSpace(dto.Notes) ? order.ItemsSummary : $"{order.ItemsSummary}\nNotes: {dto.Notes.Trim()}",
+            Category = "Restaurant",
+            Priority = "High",
+            Status = "Pending",
+            DepartmentId = assignee.DepartmentId ?? caller.DepartmentId,
+            AssignedToUserId = assignee.Id,
+            AssignedByUserId = caller.UserId,
+            LinkedEntityType = "RoomServiceOrder",
+            LinkedEntityId = order.Id.ToString()
+        };
+
+        _context.StaffTasks.Add(task);
+        await _context.SaveChangesAsync(cancellationToken);
+
+        await _notificationDispatcher.DispatchToUserAsync(
+            assignee.Id,
+            new NotificationDispatchRequest(
+                Title: $"Order Assigned: #{order.OrderNumber} ({order.Destination})",
+                Message: $"{order.ItemsSummary}. Assigned by {caller.FullName}.",
+                Type: "task",
+                Link: "/pms/tasks/assigned"
+            ),
+            NotificationCategory.General,
+            saveToDatabase: true,
+            cancellationToken: cancellationToken);
+
+        return Ok(task);
+    }
+
+    // =========================================================
     // 9. UPDATE ORDER STATUS (PMS)
     // =========================================================
     public sealed class UpdateOrderStatusDto
@@ -677,9 +809,12 @@ public class FoodController(
     }
 
     [HttpPut("orders/{id:guid}/status")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.RestaurantManager},{Roles.Staff}")]
     public async Task<IActionResult> UpdateOrderStatus(Guid id, [FromBody] UpdateOrderStatusDto dto, CancellationToken cancellationToken)
     {
+        var (allowed, caller) = await EnsureRestaurantAccessAsync(cancellationToken);
+        if (!allowed || caller is null) return Forbid();
+
         var order = await _context.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
         if (order is null)
         {
@@ -703,6 +838,7 @@ public class FoodController(
             }
         }
 
+        await EnsurePaidRoomServiceFinanceTransactionAsync(order, caller.UserId, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
 
         await _auditService.LogAsync(

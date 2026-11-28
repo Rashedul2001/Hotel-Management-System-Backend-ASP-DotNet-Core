@@ -28,11 +28,12 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
             var isSuperAdmin = userPrincipal.IsInRole(Roles.SuperAdmin);
             var isAdmin = userPrincipal.IsInRole(Roles.Admin);
             var isStaff = userPrincipal.IsInRole(Roles.Staff) ||
-                          userPrincipal.IsInRole(Roles.FrontDesk) ||
-                          userPrincipal.IsInRole(Roles.HotelService) ||
-                          userPrincipal.IsInRole(Roles.Restaurant) ||
+                          userPrincipal.IsInRole(Roles.FrontDeskManager) ||
+                          userPrincipal.IsInRole(Roles.HotelServiceManager) ||
+                          userPrincipal.IsInRole(Roles.RestaurantManager) ||
+                          userPrincipal.IsInRole(Roles.FinanceManager) ||
                           userPrincipal.IsInRole("User");
-            var canViewFinancials = isSuperAdmin || isAdmin;
+            var canViewFinancials = isSuperAdmin || isAdmin || userPrincipal.IsInRole(Roles.FinanceManager);
 
             // Hotel Velora Local Time (Bangladesh Standard Time: UTC+6)
             var localHotelTime = DateTime.UtcNow.AddHours(6);
@@ -212,7 +213,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     CheckInDate = b.CheckInDate,
                     CheckOutDate = b.CheckOutDate,
                     TotalPrice = b.TotalPrice,
-                    PaymentStatus = b.PaidAt.HasValue || b.Status == BookingStatus.Confirmed ? "Paid" : "Pending"
+                    PaymentStatus = b.PaidAt.HasValue || (b.BookingSource == "Website" && b.Status == BookingStatus.Confirmed) ? "Paid" : "Pending"
                 })
                 .ToList();
 
@@ -228,7 +229,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     AssignedRoomNumber = b.Room?.RoomNumber,
                     RoomCategory = b.Room?.Category ?? "Deluxe",
                     DepartureTime = "12:00 (Standard)",
-                    FolioStatus = b.Status == BookingStatus.Completed || b.PaidAt.HasValue ? "Settled" : "BalanceDue",
+                    FolioStatus = b.PaidAt.HasValue ? "Settled" : "BalanceDue",
                     CheckOutStatus = b.Status == BookingStatus.Completed ? "Completed" : "Pending",
                     CheckInDate = b.CheckInDate,
                     CheckOutDate = b.CheckOutDate,
@@ -281,9 +282,9 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
 
             if (normPeriod == "today")
             {
-                // Realized room revenue from active stays today
+                // Realized room revenue from PAID stays active today
                 var activeStays = dbBookings
-                    .Where(b => b.Status != BookingStatus.Cancelled && b.CheckInDate <= today && b.CheckOutDate > today)
+                    .Where(b => b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled && b.CheckInDate <= today && b.CheckOutDate > today)
                     .ToList();
                 var roomRev = activeStays.Sum(b =>
                 {
@@ -293,7 +294,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
 
                 var roomServiceOrdersToday = await _dbContext.RoomServiceOrders
                     .AsNoTracking()
-                    .Where(o => DateOnly.FromDateTime(o.OrderTime.AddHours(6)) == today)
+                    .Where(o => o.Status != "Cancelled" && o.PaymentStatus == "Paid" && DateOnly.FromDateTime(o.OrderTime.AddHours(6)) == today)
                     .ToListAsync(cancellationToken);
                 var serviceRev = roomServiceOrdersToday.Sum(o => o.TotalAmount);
 
@@ -306,15 +307,16 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
             }
             else
             {
-                // For week and month: calculate total revenue realized within [startDate, endDate]
+                // For week and month: calculate total revenue realized from PAID bookings within [startDate, endDate]
                 var periodBookings = dbBookings
-                    .Where(b => b.Status != BookingStatus.Cancelled && b.CheckInDate >= startDate && b.CheckInDate <= endDate)
+                    .Where(b => b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled && b.CheckInDate >= startDate && b.CheckInDate <= endDate)
                     .ToList();
                 var roomRev = periodBookings.Sum(b => (decimal)b.TotalPrice);
 
                 var serviceRev = await _dbContext.RoomServiceOrders
                     .AsNoTracking()
-                    .Where(o => DateOnly.FromDateTime(o.OrderTime.AddHours(6)) >= startDate &&
+                    .Where(o => o.Status != "Cancelled" && o.PaymentStatus == "Paid" &&
+                                DateOnly.FromDateTime(o.OrderTime.AddHours(6)) >= startDate &&
                                 DateOnly.FromDateTime(o.OrderTime.AddHours(6)) <= endDate)
                     .SumAsync(o => o.TotalAmount, cancellationToken);
 
@@ -462,17 +464,33 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
 
                 var totalAllServiceRevenue = await _dbContext.RoomServiceOrders
                     .AsNoTracking()
+                    .Where(o => o.Status != "Cancelled" && o.PaymentStatus == "Paid")
                     .SumAsync(o => o.TotalAmount, cancellationToken);
 
-                var totalPaymentsCollected = totalPaidBookings + totalAllServiceRevenue;
+                var totalManualAndFolioIncome = await _dbContext.FinanceTransactions
+                    .AsNoTracking()
+                    .Where(ft => ft.Type == "Income" && ft.Category != "RoomBooking" && ft.Category != "RoomService")
+                    .SumAsync(ft => ft.Amount, cancellationToken);
+
+                var totalPaymentsCollected = totalPaidBookings + totalAllServiceRevenue + totalManualAndFolioIncome;
 
                 var outstandingGuestBalances = dbBookings
                     .Where(b => !b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled)
                     .Sum(b => (decimal)b.TotalPrice);
 
+                var realExpenses = await _dbContext.FinanceTransactions
+                    .AsNoTracking()
+                    .Where(ft => ft.Type == "Expense")
+                    .SumAsync(ft => ft.Amount, cancellationToken);
+
+                var realRefunds = await _dbContext.FolioPayments
+                    .AsNoTracking()
+                    .Where(fp => fp.TransactionType == "Refund")
+                    .SumAsync(fp => fp.Amount, cancellationToken);
+
                 var monthStartDate = new DateOnly(today.Year, today.Month, 1);
                 var monthlyRevenue = dbBookings
-                    .Where(b => b.Status != BookingStatus.Cancelled && b.CheckInDate >= monthStartDate)
+                    .Where(b => b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled && b.CheckInDate >= monthStartDate)
                     .Sum(b => (decimal)b.TotalPrice);
 
                 financials = new FinancialOverviewDto
@@ -484,8 +502,8 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     ServiceRevenue = periodServiceRevenue ?? 0m,
                     TotalPaymentsCollected = totalPaymentsCollected,
                     OutstandingGuestBalances = outstandingGuestBalances,
-                    Refunds = 0m,
-                    Expenses = Math.Round(totalPaymentsCollected * 0.28m, 0),
+                    Refunds = realRefunds,
+                    Expenses = realExpenses,
                     DailyTrends = dailyTrends,
                     WeeklyTrends = weeklyTrends,
                     MonthlyTrends = monthlyTrends

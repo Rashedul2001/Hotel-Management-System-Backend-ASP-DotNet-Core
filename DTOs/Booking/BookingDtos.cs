@@ -50,6 +50,9 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
         public string? PaymentStatus { get; set; }
         public string? TransactionId { get; set; }
         public DateTime? PaidAt { get; set; }
+        public string BookingSource { get; set; } = "Website";
+        public decimal AmountPaid { get; set; }
+        public decimal BalanceDue { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
     }
@@ -69,6 +72,8 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
         public string? PaymentMethod { get; set; } = "Cash"; // Cash, Credit Card, Debit Card, Pay at Hotel, Bank Transfer
         public string? PaymentStatus { get; set; } = "Paid"; // Paid, Pending
         public string? Status { get; set; } = "Confirmed"; // Confirmed, CheckedIn
+        public string? BookingSource { get; set; } = "WalkIn"; // WalkIn, Phone, Corporate
+        public bool CreateGuestAccount { get; set; } = true;
     }
 
     public class ReassignRoomRequestDto

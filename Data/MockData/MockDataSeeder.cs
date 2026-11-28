@@ -1487,51 +1487,69 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 				{
 					new()
 					{
+						Sku = "INV-HK-001",
 						ItemName = "Luxury Egyptian Cotton Bath Towels",
 						Category = "Linens",
+						DepartmentScope = "HotelService",
 						CurrentStock = 18,
 						ReorderThreshold = 25,
-						UnitOfMeasure = "Sets"
+						UnitOfMeasure = "Sets",
+						UnitCost = 1450m
 					},
 					new()
 					{
+						Sku = "INV-HK-002",
 						ItemName = "Botanical Shampoo & Body Wash (300ml)",
 						Category = "Housekeeping Supplies",
+						DepartmentScope = "HotelService",
 						CurrentStock = 8,
 						ReorderThreshold = 40,
-						UnitOfMeasure = "Bottles"
+						UnitOfMeasure = "Bottles",
+						UnitCost = 420m
 					},
 					new()
 					{
+						Sku = "INV-FB-001",
 						ItemName = "Lavazza Espresso Blend (1kg)",
 						Category = "Food & Beverage",
+						DepartmentScope = "Restaurant",
 						CurrentStock = 0,
 						ReorderThreshold = 10,
-						UnitOfMeasure = "Bags"
+						UnitOfMeasure = "Bags",
+						UnitCost = 2800m
 					},
 					new()
 					{
+						Sku = "INV-HK-003",
 						ItemName = "King Bed Fine Percale Sheets",
 						Category = "Linens",
+						DepartmentScope = "HotelService",
 						CurrentStock = 45,
 						ReorderThreshold = 30,
-						UnitOfMeasure = "Sets"
+						UnitOfMeasure = "Sets",
+						UnitCost = 2200m
 					},
 					new()
 					{
+						Sku = "INV-FB-002",
 						ItemName = "Sparkling Spring Water Glass (750ml)",
 						Category = "Food & Beverage",
+						DepartmentScope = "Restaurant",
 						CurrentStock = 120,
 						ReorderThreshold = 50,
-						UnitOfMeasure = "Bottles"
+						UnitOfMeasure = "Bottles",
+						UnitCost = 110m
 					},
 					new()
 					{
+						Sku = "INV-HK-004",
 						ItemName = "Hospital Grade Sanitizer (5L)",
 						Category = "Housekeeping Supplies",
+						DepartmentScope = "HotelService",
 						CurrentStock = 15,
 						ReorderThreshold = 10,
-						UnitOfMeasure = "Cans"
+						UnitOfMeasure = "Cans",
+						UnitCost = 950m
 					}
 				};
 

@@ -1,8 +1,10 @@
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Staff;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -11,10 +13,76 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
     [Route("api/staff")]
     [ApiController]
     [Authorize(Policy = "StaffAccess")]
-    public class StaffController(ApplicationDbContext dbContext, IAuditService auditService) : ControllerBase
+    public class StaffController(
+        ApplicationDbContext dbContext,
+        UserManager<ApplicationUser> userManager,
+        RoleManager<IdentityRole> roleManager,
+        IPmsAccessService pmsAccess,
+        IAuditService auditService) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
+        private readonly UserManager<ApplicationUser> _userManager = userManager;
+        private readonly RoleManager<IdentityRole> _roleManager = roleManager;
+        private readonly IPmsAccessService _pmsAccess = pmsAccess;
         private readonly IAuditService _auditService = auditService;
+
+        private async Task<StaffMemberDto> MapStaffDtoAsync(StaffMember s, PmsCallerContext? caller)
+        {
+            List<string> userRoles = new();
+            bool isAccountActive = true;
+            if (s.User != null)
+            {
+                userRoles = (await _userManager.GetRolesAsync(s.User)).ToList();
+                isAccountActive = !(s.User.LockoutEnd.HasValue && s.User.LockoutEnd > DateTimeOffset.UtcNow);
+            }
+
+            var baseSalary = s.Salary ?? 0m;
+            var netSalary = Math.Max(0m, baseSalary + s.BonusAllowance - s.Deductions);
+            var isSuperAdmin = userRoles.Any(r => r.Equals(Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase));
+
+            return new StaffMemberDto
+            {
+                Id = s.Id,
+                StaffCode = s.StaffCode,
+                FirstName = s.FirstName,
+                LastName = s.LastName,
+                FullName = s.FullName,
+                Email = s.Email,
+                Phone = s.Phone,
+                EmergencyContact = s.EmergencyContact,
+                EmergencyPhone = s.EmergencyPhone,
+                DepartmentId = s.DepartmentId,
+                DepartmentName = s.Department?.Name,
+                DepartmentCode = s.Department?.Code,
+                DesignationId = s.DesignationId,
+                DesignationTitle = s.Designation?.Title,
+                EmploymentType = s.EmploymentType,
+                Status = s.Status,
+                HireDate = s.HireDate,
+                LeavingDate = s.LeavingDate,
+                Shift = s.Shift,
+                Salary = s.Salary,
+                BonusAllowance = s.BonusAllowance,
+                Deductions = s.Deductions,
+                NetSalary = netSalary,
+                PaymentMethod = s.PaymentMethod,
+                BankName = s.BankName,
+                BankAccountNumber = s.BankAccountNumber,
+                BankRoutingOrBranch = s.BankRoutingOrBranch,
+                NationalId = s.NationalId,
+                TaxId = s.TaxId,
+                LastPaidAt = s.LastPaidAt,
+                Address = s.Address,
+                Notes = s.Notes,
+                UserId = s.UserId,
+                UserEmail = s.User?.Email,
+                Roles = userRoles,
+                IsAccountActive = isAccountActive,
+                IsProtectedSuperAdmin = isSuperAdmin && caller?.IsSuperAdmin != true,
+                CreatedAt = s.CreatedAt,
+                UpdatedAt = s.UpdatedAt
+            };
+        }
 
         // GET: api/staff
         [HttpGet]
@@ -27,11 +95,30 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             [FromQuery] int page = 1,
             [FromQuery] int limit = 50)
         {
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var query = _dbContext.StaffMembers
                 .Include(s => s.Department)
                 .Include(s => s.Designation)
                 .Include(s => s.User)
                 .AsQueryable();
+
+            // Non-admin managers only view their own department staff list (plus SuperAdmin/Admin see all)
+            if (caller != null && !caller.IsAdmin && !string.IsNullOrWhiteSpace(caller.DepartmentId))
+            {
+                if (caller.IsHotelServiceManager)
+                {
+                    query = query.Where(s =>
+                        s.Department != null &&
+                        (s.Department.Name.Contains("Housekeeping") ||
+                         s.Department.Name.Contains("Maintenance") ||
+                         s.Department.Name.Contains("HotelService") ||
+                         s.DepartmentId == caller.DepartmentId));
+                }
+                else
+                {
+                    query = query.Where(s => s.DepartmentId == caller.DepartmentId);
+                }
+            }
 
             if (!string.IsNullOrWhiteSpace(search))
             {
@@ -69,39 +156,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var totalCount = await query.CountAsync();
 
-            var staffList = await query
+            var entities = await query
                 .OrderBy(s => s.StaffCode)
                 .Skip((page - 1) * limit)
                 .Take(limit)
-                .Select(s => new StaffMemberDto
-                {
-                    Id = s.Id,
-                    StaffCode = s.StaffCode,
-                    FirstName = s.FirstName,
-                    LastName = s.LastName,
-                    FullName = s.FirstName + " " + s.LastName,
-                    Email = s.Email,
-                    Phone = s.Phone,
-                    EmergencyContact = s.EmergencyContact,
-                    EmergencyPhone = s.EmergencyPhone,
-                    DepartmentId = s.DepartmentId,
-                    DepartmentName = s.Department != null ? s.Department.Name : null,
-                    DepartmentCode = s.Department != null ? s.Department.Code : null,
-                    DesignationId = s.DesignationId,
-                    DesignationTitle = s.Designation != null ? s.Designation.Title : null,
-                    EmploymentType = s.EmploymentType,
-                    Status = s.Status,
-                    HireDate = s.HireDate,
-                    Shift = s.Shift,
-                    Salary = s.Salary,
-                    Address = s.Address,
-                    Notes = s.Notes,
-                    UserId = s.UserId,
-                    UserEmail = s.User != null ? s.User.Email : null,
-                    CreatedAt = s.CreatedAt,
-                    UpdatedAt = s.UpdatedAt
-                })
                 .ToListAsync();
+
+            var staffList = new List<StaffMemberDto>(entities.Count);
+            foreach (var entity in entities)
+            {
+                staffList.Add(await MapStaffDtoAsync(entity, caller));
+            }
 
             return Ok(new
             {
@@ -150,6 +215,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpGet("{id}")]
         public async Task<IActionResult> GetStaffById(string id)
         {
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var s = await _dbContext.StaffMembers
                 .Include(x => x.Department)
                 .Include(x => x.Designation)
@@ -161,34 +227,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
             }
 
-            return Ok(new StaffMemberDto
-            {
-                Id = s.Id,
-                StaffCode = s.StaffCode,
-                FirstName = s.FirstName,
-                LastName = s.LastName,
-                FullName = s.FirstName + " " + s.LastName,
-                Email = s.Email,
-                Phone = s.Phone,
-                EmergencyContact = s.EmergencyContact,
-                EmergencyPhone = s.EmergencyPhone,
-                DepartmentId = s.DepartmentId,
-                DepartmentName = s.Department != null ? s.Department.Name : null,
-                DepartmentCode = s.Department != null ? s.Department.Code : null,
-                DesignationId = s.DesignationId,
-                DesignationTitle = s.Designation != null ? s.Designation.Title : null,
-                EmploymentType = s.EmploymentType,
-                Status = s.Status,
-                HireDate = s.HireDate,
-                Shift = s.Shift,
-                Salary = s.Salary,
-                Address = s.Address,
-                Notes = s.Notes,
-                UserId = s.UserId,
-                UserEmail = s.User != null ? s.User.Email : null,
-                CreatedAt = s.CreatedAt,
-                UpdatedAt = s.UpdatedAt
-            });
+            return Ok(await MapStaffDtoAsync(s, caller));
         }
 
         // POST: api/staff
@@ -199,6 +238,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             if (!ModelState.IsValid)
             {
                 return BadRequest(ModelState);
+            }
+
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
+            var requestedRole = string.IsNullOrWhiteSpace(dto.Role) ? Roles.Staff : dto.Role.Trim();
+            if (caller?.IsSuperAdmin != true &&
+                string.Equals(requestedRole, Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Only SuperAdmin can assign the SuperAdmin role." });
             }
 
             // Generate StaffCode if not provided
@@ -222,12 +269,92 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
+            var normalizedEmail = dto.Email.Trim().ToLower();
+            var fullName = $"{dto.FirstName.Trim()} {dto.LastName.Trim()}".Trim();
+            var resolvedUserId = string.IsNullOrWhiteSpace(dto.UserId) ? null : dto.UserId.Trim();
+
+            if (!string.IsNullOrWhiteSpace(resolvedUserId))
+            {
+                if (caller?.IsSuperAdmin != true && await _pmsAccess.IsTargetProtectedSuperAdminAsync(resolvedUserId))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "Admin cannot link or modify a SuperAdmin user." });
+                }
+            }
+            else if (dto.CreateUserAccount)
+            {
+                var existingUser = await _userManager.FindByEmailAsync(normalizedEmail);
+                if (existingUser != null)
+                {
+                    if (caller?.IsSuperAdmin != true && await _userManager.IsInRoleAsync(existingUser, Roles.SuperAdmin))
+                    {
+                        return StatusCode(StatusCodes.Status403Forbidden, new { message = "Admin cannot link or modify a SuperAdmin user." });
+                    }
+                    existingUser.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? existingUser.DepartmentId : dto.DepartmentId;
+                    existingUser.FullName = fullName;
+                    existingUser.PhoneNumber = dto.Phone.Trim();
+                    await _userManager.UpdateAsync(existingUser);
+                    resolvedUserId = existingUser.Id;
+                }
+                else
+                {
+                    var initialPassword = string.IsNullOrWhiteSpace(dto.Password)
+                        ? $"Velora#{Guid.NewGuid().ToString("N")[..8]}!"
+                        : dto.Password.Trim();
+
+                    var appUser = new ApplicationUser
+                    {
+                        UserName = normalizedEmail,
+                        Email = normalizedEmail,
+                        FullName = fullName,
+                        PhoneNumber = dto.Phone.Trim(),
+                        EmailConfirmed = true,
+                        DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId,
+                        CreatedAt = DateTime.UtcNow
+                    };
+
+                    if (string.Equals(dto.Status, "Suspended", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(dto.Status, "Terminated", StringComparison.OrdinalIgnoreCase))
+                    {
+                        appUser.LockoutEnabled = true;
+                        appUser.LockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
+                    }
+
+                    var userRes = await _userManager.CreateAsync(appUser, initialPassword);
+                    if (!userRes.Succeeded)
+                    {
+                        return BadRequest(new
+                        {
+                            message = "Failed to create linked user account.",
+                            errors = userRes.Errors.Select(e => e.Description)
+                        });
+                    }
+
+                    if (await _roleManager.RoleExistsAsync(requestedRole))
+                    {
+                        await _userManager.AddToRoleAsync(appUser, requestedRole);
+                    }
+
+                    resolvedUserId = appUser.Id;
+                }
+            }
+
+            // Inherit BaseSalary from Designation if Salary is omitted
+            decimal? salary = dto.Salary;
+            if (!salary.HasValue && !string.IsNullOrWhiteSpace(dto.DesignationId))
+            {
+                var designation = await _dbContext.Designations.FindAsync(dto.DesignationId);
+                if (designation?.BaseSalary != null)
+                {
+                    salary = designation.BaseSalary;
+                }
+            }
+
             var staff = new StaffMember
             {
                 StaffCode = staffCode,
                 FirstName = dto.FirstName.Trim(),
                 LastName = dto.LastName.Trim(),
-                Email = dto.Email.Trim().ToLower(),
+                Email = normalizedEmail,
                 Phone = dto.Phone.Trim(),
                 EmergencyContact = dto.EmergencyContact?.Trim(),
                 EmergencyPhone = dto.EmergencyPhone?.Trim(),
@@ -236,11 +363,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 EmploymentType = string.IsNullOrWhiteSpace(dto.EmploymentType) ? "Full-time" : dto.EmploymentType.Trim(),
                 Status = string.IsNullOrWhiteSpace(dto.Status) ? "Active" : dto.Status.Trim(),
                 HireDate = dto.HireDate ?? DateTime.UtcNow,
+                LeavingDate = dto.LeavingDate,
                 Shift = string.IsNullOrWhiteSpace(dto.Shift) ? "Morning (07:00 - 15:30)" : dto.Shift.Trim(),
-                Salary = dto.Salary,
+                Salary = salary,
+                BonusAllowance = dto.BonusAllowance ?? 0m,
+                Deductions = dto.Deductions ?? 0m,
+                PaymentMethod = string.IsNullOrWhiteSpace(dto.PaymentMethod) ? "BankTransfer" : dto.PaymentMethod.Trim(),
+                BankName = dto.BankName?.Trim(),
+                BankAccountNumber = dto.BankAccountNumber?.Trim(),
+                BankRoutingOrBranch = dto.BankRoutingOrBranch?.Trim(),
+                NationalId = dto.NationalId?.Trim(),
+                TaxId = dto.TaxId?.Trim(),
                 Address = dto.Address?.Trim(),
                 Notes = dto.Notes?.Trim(),
-                UserId = string.IsNullOrWhiteSpace(dto.UserId) ? null : dto.UserId,
+                UserId = resolvedUserId,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             };
@@ -253,11 +389,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Staff",
                 entityName: "StaffMember",
                 entityId: staff.Id,
-                details: $"Created staff member '{staff.FullName}' ({staff.StaffCode})",
-                newValues: new { staff.StaffCode, staff.FullName, staff.Email, staff.DepartmentId, staff.DesignationId, staff.Status }
+                details: $"Created staff member '{staff.FullName}' ({staff.StaffCode}) with role '{requestedRole}'",
+                newValues: new { staff.StaffCode, staff.FullName, staff.Email, staff.DepartmentId, staff.DesignationId, staff.Status, Role = requestedRole }
             );
 
-            return CreatedAtAction(nameof(GetStaffById), new { id = staff.Id }, new { message = "Staff member created successfully.", id = staff.Id, staffCode = staff.StaffCode });
+            return CreatedAtAction(nameof(GetStaffById), new { id = staff.Id }, new
+            {
+                message = "Staff member created successfully.",
+                id = staff.Id,
+                staffCode = staff.StaffCode,
+                userId = staff.UserId
+            });
         }
 
         // PUT: api/staff/{id}
@@ -270,10 +412,23 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(ModelState);
             }
 
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var staff = await _dbContext.StaffMembers.FindAsync(id);
             if (staff == null)
             {
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
+            }
+
+            if (caller?.IsSuperAdmin != true)
+            {
+                if (!string.IsNullOrWhiteSpace(staff.UserId) && await _pmsAccess.IsTargetProtectedSuperAdminAsync(staff.UserId))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "Admin accounts cannot edit SuperAdmin staff profiles." });
+                }
+                if (!string.IsNullOrWhiteSpace(dto.Role) && string.Equals(dto.Role.Trim(), Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "Only SuperAdmin can assign the SuperAdmin role." });
+                }
             }
 
             if (!string.IsNullOrWhiteSpace(dto.StaffCode))
@@ -303,12 +458,58 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             staff.EmploymentType = string.IsNullOrWhiteSpace(dto.EmploymentType) ? staff.EmploymentType : dto.EmploymentType.Trim();
             staff.Status = string.IsNullOrWhiteSpace(dto.Status) ? staff.Status : dto.Status.Trim();
             if (dto.HireDate.HasValue) staff.HireDate = dto.HireDate.Value;
+            staff.LeavingDate = dto.LeavingDate ?? staff.LeavingDate;
             if (!string.IsNullOrWhiteSpace(dto.Shift)) staff.Shift = dto.Shift.Trim();
             staff.Salary = dto.Salary;
+            if (dto.BonusAllowance.HasValue) staff.BonusAllowance = dto.BonusAllowance.Value;
+            if (dto.Deductions.HasValue) staff.Deductions = dto.Deductions.Value;
+            if (!string.IsNullOrWhiteSpace(dto.PaymentMethod)) staff.PaymentMethod = dto.PaymentMethod.Trim();
+            staff.BankName = dto.BankName?.Trim() ?? staff.BankName;
+            staff.BankAccountNumber = dto.BankAccountNumber?.Trim() ?? staff.BankAccountNumber;
+            staff.BankRoutingOrBranch = dto.BankRoutingOrBranch?.Trim() ?? staff.BankRoutingOrBranch;
+            staff.NationalId = dto.NationalId?.Trim() ?? staff.NationalId;
+            staff.TaxId = dto.TaxId?.Trim() ?? staff.TaxId;
             staff.Address = dto.Address?.Trim();
             staff.Notes = dto.Notes?.Trim();
-            staff.UserId = string.IsNullOrWhiteSpace(dto.UserId) ? null : dto.UserId;
+            if (dto.UserId != null)
+            {
+                staff.UserId = string.IsNullOrWhiteSpace(dto.UserId) ? null : dto.UserId;
+            }
             staff.UpdatedAt = DateTime.UtcNow;
+
+            if (!string.IsNullOrWhiteSpace(staff.UserId))
+            {
+                var linkedUser = await _userManager.FindByIdAsync(staff.UserId);
+                if (linkedUser != null)
+                {
+                    linkedUser.FullName = staff.FullName;
+                    linkedUser.Email = staff.Email;
+                    linkedUser.UserName = staff.Email;
+                    linkedUser.PhoneNumber = staff.Phone;
+                    linkedUser.DepartmentId = staff.DepartmentId;
+                    if (string.Equals(staff.Status, "Suspended", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(staff.Status, "Terminated", StringComparison.OrdinalIgnoreCase))
+                    {
+                        linkedUser.LockoutEnabled = true;
+                        linkedUser.LockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
+                    }
+                    else
+                    {
+                        linkedUser.LockoutEnd = null;
+                    }
+                    await _userManager.UpdateAsync(linkedUser);
+
+                    if (!string.IsNullOrWhiteSpace(dto.Role) && await _roleManager.RoleExistsAsync(dto.Role.Trim()))
+                    {
+                        var currRoles = await _userManager.GetRolesAsync(linkedUser);
+                        if (!currRoles.Contains(dto.Role.Trim()))
+                        {
+                            await _userManager.RemoveFromRolesAsync(linkedUser, currRoles);
+                            await _userManager.AddToRoleAsync(linkedUser, dto.Role.Trim());
+                        }
+                    }
+                }
+            }
 
             await _dbContext.SaveChangesAsync();
 
@@ -330,10 +531,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> DeleteStaff(string id)
         {
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var staff = await _dbContext.StaffMembers.FindAsync(id);
             if (staff == null)
             {
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
+            }
+
+            if (caller?.IsSuperAdmin != true && !string.IsNullOrWhiteSpace(staff.UserId) &&
+                await _pmsAccess.IsTargetProtectedSuperAdminAsync(staff.UserId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Admin accounts cannot delete SuperAdmin staff profiles." });
             }
 
             _dbContext.StaffMembers.Remove(staff);
@@ -356,15 +564,42 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> UpdateStatus(string id, [FromBody] UpdateStaffStatusDto dto)
         {
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var staff = await _dbContext.StaffMembers.FindAsync(id);
             if (staff == null)
             {
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
             }
 
+            if (caller?.IsSuperAdmin != true && !string.IsNullOrWhiteSpace(staff.UserId) &&
+                await _pmsAccess.IsTargetProtectedSuperAdminAsync(staff.UserId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Admin accounts cannot change SuperAdmin status." });
+            }
+
             var oldStatus = staff.Status;
             staff.Status = dto.Status.Trim();
             staff.UpdatedAt = DateTime.UtcNow;
+
+            if (!string.IsNullOrWhiteSpace(staff.UserId))
+            {
+                var linkedUser = await _userManager.FindByIdAsync(staff.UserId);
+                if (linkedUser != null)
+                {
+                    if (string.Equals(staff.Status, "Suspended", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(staff.Status, "Terminated", StringComparison.OrdinalIgnoreCase))
+                    {
+                        linkedUser.LockoutEnabled = true;
+                        linkedUser.LockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
+                    }
+                    else
+                    {
+                        linkedUser.LockoutEnd = null;
+                    }
+                    await _userManager.UpdateAsync(linkedUser);
+                }
+            }
+
             await _dbContext.SaveChangesAsync();
 
             await _auditService.LogAsync(
@@ -385,10 +620,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> UpdateShift(string id, [FromBody] UpdateStaffShiftDto dto)
         {
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var staff = await _dbContext.StaffMembers.FindAsync(id);
             if (staff == null)
             {
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
+            }
+
+            if (caller?.IsSuperAdmin != true && !string.IsNullOrWhiteSpace(staff.UserId) &&
+                await _pmsAccess.IsTargetProtectedSuperAdminAsync(staff.UserId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Admin accounts cannot modify SuperAdmin staff shifts." });
             }
 
             var oldShift = staff.Shift;
@@ -414,15 +656,26 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [Authorize(Policy = "AdminOnly")]
         public async Task<IActionResult> LinkUser(string id, [FromBody] string? userId)
         {
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
             var staff = await _dbContext.StaffMembers.FindAsync(id);
             if (staff == null)
             {
                 return NotFound(new { message = $"Staff member with ID '{id}' was not found." });
             }
 
+            if (caller?.IsSuperAdmin != true && !string.IsNullOrWhiteSpace(staff.UserId) &&
+                await _pmsAccess.IsTargetProtectedSuperAdminAsync(staff.UserId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Admin accounts cannot unlink SuperAdmin accounts." });
+            }
+
             var oldUserId = staff.UserId;
             if (!string.IsNullOrWhiteSpace(userId))
             {
+                if (caller?.IsSuperAdmin != true && await _pmsAccess.IsTargetProtectedSuperAdminAsync(userId))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = "Admin accounts cannot link SuperAdmin accounts." });
+                }
                 var user = await _dbContext.Users.FindAsync(userId);
                 if (user == null)
                 {

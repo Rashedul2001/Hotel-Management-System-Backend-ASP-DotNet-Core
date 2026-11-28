@@ -21,16 +21,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly IAuditService _auditService = auditService;
 
-        private static readonly HashSet<string> SystemRoles = new(StringComparer.OrdinalIgnoreCase)
-        {
-            Roles.SuperAdmin,
-            Roles.Admin,
-            Roles.FrontDesk,
-            Roles.HotelService,
-            Roles.Restaurant,
-            Roles.Guest,
-            Roles.Staff
-        };
+        private static readonly HashSet<string> SystemRoles = new(Roles.SystemRoles, StringComparer.OrdinalIgnoreCase);
 
         // GET: api/roles
         [HttpGet]
@@ -185,13 +176,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         {
             return roleName switch
             {
-                Roles.SuperAdmin => "Full system administrative access across all modules, configuration, security, and staff accounts.",
-                Roles.Admin => "Hotel operations administrator with authority across reservations, front desk, housekeeping, restaurant, and staff management.",
-                Roles.FrontDesk => "Front office staff managing arrivals, departures, check-in, check-out, walk-in bookings, and cashier operations.",
-                Roles.HotelService => "Housekeeping and maintenance staff managing room cleaning statuses, amenities, work orders, and facilities.",
-                Roles.Restaurant => "Dining & F&B team managing food menus, in-room dining orders, kitchen tracking, and dining billing.",
-                Roles.Guest => "Public hotel guest portal for reservations, in-room dining orders, reviews, and profile management.",
-                Roles.Staff => "General hotel staff account.",
+                Roles.SuperAdmin => "Full unrestricted system access across all PMS modules, security settings, and administrators.",
+                Roles.Admin => "Hotel administrator with authority across operations, HR, finance, and role assignments (excluding SuperAdmin).",
+                Roles.FrontDeskManager => "Front Desk Manager overseeing reservations, arrivals, departures, walk-in bookings, billing, and cashier operations.",
+                Roles.HotelServiceManager => "Hotel Service Manager overseeing housekeeping, lost & found, maintenance, department inventory, and task assignments.",
+                Roles.RestaurantManager => "Restaurant Manager overseeing dining menus, room service orders, kitchen inventory, and department staff tasks.",
+                Roles.FinanceManager => "Finance Manager overseeing income & expense ledgers, department fund request approvals, revenue reports, and staff salary payroll.",
+                Roles.Staff => "Operational hotel staff member scoped to their assigned department and assigned task queue.",
+                Roles.Guest => "Public hotel guest portal for reservations, in-room dining, folios, reviews, and profile management.",
                 _ => $"Role for {roleName}."
             };
         }

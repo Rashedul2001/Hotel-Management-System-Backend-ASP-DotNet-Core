@@ -20,20 +20,38 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         ApplicationDbContext context,
         IAuditService auditService,
         IHubContext<DashboardHub> hubContext,
-        UserManager<ApplicationUser> userManager) : ControllerBase
+        UserManager<ApplicationUser> userManager,
+        INotificationDispatcher notificationDispatcher,
+        IPmsAccessService pmsAccessService) : ControllerBase
     {
         private readonly ApplicationDbContext _context = context;
         private readonly IAuditService _auditService = auditService;
         private readonly IHubContext<DashboardHub> _hubContext = hubContext;
         private readonly UserManager<ApplicationUser> _userManager = userManager;
+        private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+        private readonly IPmsAccessService _pmsAccessService = pmsAccessService;
+
+        private async Task<(bool Allowed, PmsCallerContext? Caller)> EnsureHousekeepingAccessAsync(CancellationToken ct)
+        {
+            var caller = await _pmsAccessService.GetCallerContextAsync(User, ct);
+            if (caller is null) return (false, null);
+            if (caller.IsAdmin || caller.IsHotelServiceManager) return (true, caller);
+            if (caller.IsStaff && (caller.CanAccessDepartmentScope("Housekeeping") || caller.CanAccessDepartmentScope("HotelService")))
+            {
+                return (true, caller);
+            }
+            return (false, caller);
+        }
 
         // =========================================================================
         // 1. DASHBOARD & KPIS
         // =========================================================================
         [HttpGet("dashboard")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> GetDashboard(CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
             var rooms = await _context.Rooms
                 .AsNoTracking()
                 .OrderBy(r => r.Floor)
@@ -170,7 +188,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // 2. LIST CLEANING TASKS
         // =========================================================================
         [HttpGet("tasks")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> GetTasks(
             [FromQuery] string? status,
             [FromQuery] string? priority,
@@ -181,6 +199,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             [FromQuery] int pageSize = 50,
             CancellationToken cancellationToken = default)
         {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var query = _context.HousekeepingTasks
                 .Include(t => t.Room)
                 .AsNoTracking()
@@ -230,6 +251,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     t.Priority,
                     t.Status,
                     t.AssignedAttendant,
+                    t.AssignedUserId,
+                    t.Notes,
+                    t.StaffTaskId,
                     t.DueTime,
                     t.IsOverdue,
                     t.CreatedAt,
@@ -258,15 +282,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             public string? AssignedAttendant { get; set; }
 
+            public string? AssignedUserId { get; set; }
+
+            public string? Notes { get; set; }
+
             public string? DueTime { get; set; }
         }
 
         [HttpPost("tasks")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> CreateTask(
             [FromBody] CreateHousekeepingTaskDto dto,
             CancellationToken cancellationToken)
         {
+            var (allowed, caller) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed || caller is null) return Forbid();
+
             var room = await _context.Rooms.FirstOrDefaultAsync(r => r.Id == dto.RoomId, cancellationToken);
             if (room is null)
             {
@@ -276,6 +307,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var priority = !string.IsNullOrWhiteSpace(dto.Priority) ? dto.Priority.Trim() : "Normal";
             var attendant = !string.IsNullOrWhiteSpace(dto.AssignedAttendant) ? dto.AssignedAttendant.Trim() : "Housekeeping Staff";
             var dueTime = !string.IsNullOrWhiteSpace(dto.DueTime) ? dto.DueTime.Trim() : DateTime.UtcNow.AddHours(2).ToString("HH:mm");
+
+            ApplicationUser? assignee = null;
+            if (!string.IsNullOrWhiteSpace(dto.AssignedUserId))
+            {
+                assignee = await _userManager.FindByIdAsync(dto.AssignedUserId.Trim());
+                if (assignee != null)
+                {
+                    attendant = assignee.FullName;
+                }
+            }
 
             // Update room status to Cleaning
             room.Status = Statuses.Cleaning;
@@ -289,13 +330,52 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Priority = priority,
                 Status = "Pending",
                 AssignedAttendant = attendant,
+                AssignedUserId = assignee?.Id,
+                AssignedByUserId = caller.UserId,
+                Notes = dto.Notes?.Trim(),
                 DueTime = dueTime,
                 IsOverdue = false,
                 CreatedAt = DateTime.UtcNow
             };
 
+            if (assignee != null)
+            {
+                var staffTask = new StaffTask
+                {
+                    Title = $"Housekeeping Room #{room.RoomNumber} ({room.Category})",
+                    Description = string.IsNullOrWhiteSpace(dto.Notes) ? $"Clean and inspect Room #{room.RoomNumber} (Due {dueTime})." : dto.Notes.Trim(),
+                    Category = "Housekeeping",
+                    Priority = priority,
+                    Status = "Pending",
+                    DepartmentId = assignee.DepartmentId ?? caller.DepartmentId,
+                    AssignedToUserId = assignee.Id,
+                    AssignedByUserId = caller.UserId,
+                    LinkedEntityType = "HousekeepingTask",
+                    LinkedEntityId = task.Id.ToString(),
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                _context.StaffTasks.Add(staffTask);
+                task.StaffTaskId = staffTask.Id;
+            }
+
             _context.HousekeepingTasks.Add(task);
             await _context.SaveChangesAsync(cancellationToken);
+
+            if (assignee != null)
+            {
+                await _notificationDispatcher.DispatchToUserAsync(
+                    assignee.Id,
+                    new NotificationDispatchRequest(
+                        Title: $"Assigned Cleaning Task: Room #{room.RoomNumber}",
+                        Message: $"Priority: {priority}. {(string.IsNullOrWhiteSpace(dto.Notes) ? $"Assigned by {caller.FullName}." : dto.Notes.Trim())}",
+                        Type: "task",
+                        Link: "/pms/tasks/assigned"
+                    ),
+                    NotificationCategory.General,
+                    saveToDatabase: true,
+                    cancellationToken: cancellationToken);
+            }
 
             await _auditService.LogAsync(
                 action: "CreateHousekeepingTask",
@@ -325,12 +405,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         [HttpPatch("tasks/{id:guid}/status")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> UpdateStatus(
             Guid id,
             [FromBody] UpdateTaskStatusDto dto,
             CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var task = await _context.HousekeepingTasks
                 .Include(t => t.Room)
                 .FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
@@ -342,6 +425,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var nextStatus = dto.Status.Trim();
             task.Status = nextStatus;
+
+            if (task.StaffTaskId.HasValue)
+            {
+                var linkedStaffTask = await _context.StaffTasks.FirstOrDefaultAsync(st => st.Id == task.StaffTaskId.Value, cancellationToken);
+                if (linkedStaffTask != null)
+                {
+                    linkedStaffTask.Status = nextStatus.Equals("Clean", StringComparison.OrdinalIgnoreCase)
+                        ? "Done"
+                        : nextStatus.Equals("Pending", StringComparison.OrdinalIgnoreCase)
+                            ? "Pending"
+                            : "InProgress";
+                    linkedStaffTask.CompletedAt = linkedStaffTask.Status == "Done" ? DateTime.UtcNow : null;
+                    linkedStaffTask.UpdatedAt = DateTime.UtcNow;
+                }
+            }
 
             if (task.Room != null)
             {
@@ -388,25 +486,86 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // =========================================================================
         public sealed class AssignAttendantDto
         {
-            [Required]
             public string AttendantName { get; set; } = string.Empty;
+            public string? UserId { get; set; }
         }
 
         [HttpPatch("tasks/{id:guid}/assign")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> AssignAttendant(
             Guid id,
             [FromBody] AssignAttendantDto dto,
             CancellationToken cancellationToken)
         {
+            var (allowed, caller) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed || caller is null) return Forbid();
+
             var task = await _context.HousekeepingTasks.FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
             if (task is null)
             {
                 return NotFound(new { message = "Cleaning task not found." });
             }
 
-            task.AssignedAttendant = dto.AttendantName.Trim();
+            ApplicationUser? assignee = null;
+            if (!string.IsNullOrWhiteSpace(dto.UserId))
+            {
+                assignee = await _userManager.FindByIdAsync(dto.UserId.Trim());
+            }
+
+            task.AssignedAttendant = assignee?.FullName ?? (string.IsNullOrWhiteSpace(dto.AttendantName) ? "Housekeeping Staff" : dto.AttendantName.Trim());
+            task.AssignedUserId = assignee?.Id;
+            task.AssignedByUserId = caller.UserId;
+
+            if (assignee != null)
+            {
+                StaffTask? staffTask = task.StaffTaskId.HasValue
+                    ? await _context.StaffTasks.FirstOrDefaultAsync(st => st.Id == task.StaffTaskId.Value, cancellationToken)
+                    : null;
+
+                if (staffTask is null)
+                {
+                    staffTask = new StaffTask
+                    {
+                        Title = $"Housekeeping Room #{task.RoomNumber} ({task.RoomCategory})",
+                        Description = task.Notes ?? $"Assigned room cleaning task (Due {task.DueTime}).",
+                        Category = "Housekeeping",
+                        Priority = task.Priority,
+                        Status = task.Status.Equals("Clean", StringComparison.OrdinalIgnoreCase) ? "Done" : "Pending",
+                        DepartmentId = assignee.DepartmentId ?? caller.DepartmentId,
+                        AssignedToUserId = assignee.Id,
+                        AssignedByUserId = caller.UserId,
+                        LinkedEntityType = "HousekeepingTask",
+                        LinkedEntityId = task.Id.ToString(),
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    _context.StaffTasks.Add(staffTask);
+                    task.StaffTaskId = staffTask.Id;
+                }
+                else
+                {
+                    staffTask.AssignedToUserId = assignee.Id;
+                    staffTask.AssignedByUserId = caller.UserId;
+                    staffTask.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+
             await _context.SaveChangesAsync(cancellationToken);
+
+            if (assignee != null)
+            {
+                await _notificationDispatcher.DispatchToUserAsync(
+                    assignee.Id,
+                    new NotificationDispatchRequest(
+                        Title: $"Task Assigned: Clean Room #{task.RoomNumber}",
+                        Message: $"Assigned to you by {caller.FullName}. Priority: {task.Priority}, Due: {task.DueTime}.",
+                        Type: "task",
+                        Link: "/pms/tasks/assigned"
+                    ),
+                    NotificationCategory.General,
+                    saveToDatabase: true,
+                    cancellationToken: cancellationToken);
+            }
 
             return Ok(task);
         }
@@ -421,7 +580,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         [HttpPost("tasks/{id:guid}/inspect")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> InspectTask(
             Guid id,
             [FromBody] InspectTaskDto dto,
@@ -454,6 +613,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 {
                     task.Room.Status = Statuses.Cleaning;
                     task.Room.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+
+            if (task.StaffTaskId.HasValue)
+            {
+                var st = await _context.StaffTasks.FirstOrDefaultAsync(x => x.Id == task.StaffTaskId.Value, cancellationToken);
+                if (st != null)
+                {
+                    st.Status = dto.Passed ? "Done" : "Pending";
+                    st.CompletedAt = dto.Passed ? DateTime.UtcNow : null;
+                    st.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
@@ -497,11 +667,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         [HttpPost("batch-assign")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> BatchAssign(
             [FromBody] BatchAssignTasksDto dto,
             CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
             if (dto.TaskIds == null || dto.TaskIds.Count == 0)
             {
                 return BadRequest(new { message = "No tasks provided for assignment." });
@@ -525,18 +697,24 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // 8. LIST ACTIVE HOUSEKEEPING ATTENDANTS
         // =========================================================================
         [HttpGet("staff")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> GetHousekeepingStaff(CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var staff = await _context.StaffMembers
                 .AsNoTracking()
                 .Include(s => s.Department)
-                .Where(s => s.Department != null && s.Department.Name.Contains("Housekeeping") && s.Status == "Active")
+                .Where(s => s.Department != null &&
+                            (s.Department.Name.Contains("Housekeeping") || s.Department.Name.Contains("Hotel")) &&
+                            s.Status == "Active")
                 .OrderBy(s => s.FirstName)
                 .Select(s => new
                 {
                     s.Id,
                     s.StaffCode,
+                    s.UserId,
                     FullName = s.FirstName + " " + s.LastName,
                     s.Email,
                     s.Phone,
@@ -545,6 +723,172 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .ToListAsync(cancellationToken);
 
             return Ok(staff);
+        }
+
+        // =========================================================================
+        // 8.1 GUEST HOUSEKEEPING REQUESTS VIEW
+        // =========================================================================
+        [HttpGet("guest-requests")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
+        public async Task<IActionResult> GetGuestRequests(CancellationToken cancellationToken)
+        {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
+            var requests = await _context.HousekeepingTasks
+                .AsNoTracking()
+                .Where(t => t.Notes != null && t.Notes.Contains("[Guest Request"))
+                .OrderByDescending(t => t.CreatedAt)
+                .Take(100)
+                .ToListAsync(cancellationToken);
+
+            return Ok(requests);
+        }
+
+        // =========================================================================
+        // 8.2 LOST & FOUND REGISTRY
+        // =========================================================================
+        public sealed class CreateLostAndFoundDto
+        {
+            [Required, MaxLength(180)]
+            public string ItemName { get; set; } = string.Empty;
+
+            [MaxLength(800)]
+            public string? Description { get; set; }
+
+            [Required, MaxLength(150)]
+            public string LocationFound { get; set; } = string.Empty;
+
+            public Guid? RoomId { get; set; }
+
+            [MaxLength(150)]
+            public string? FoundByName { get; set; }
+
+            public DateTime? DateFound { get; set; }
+
+            [MaxLength(500)]
+            public string? Notes { get; set; }
+        }
+
+        public sealed class UpdateLostAndFoundDto
+        {
+            [Required, MaxLength(40)]
+            public string Status { get; set; } = "Stored"; // Stored | Claimed | Disposed
+
+            [MaxLength(150)]
+            public string? ClaimedByGuestName { get; set; }
+
+            [MaxLength(150)]
+            public string? ClaimedByContact { get; set; }
+
+            [MaxLength(500)]
+            public string? Notes { get; set; }
+        }
+
+        [HttpGet("lost-and-found")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
+        public async Task<IActionResult> GetLostAndFound([FromQuery] string? status, [FromQuery] string? search, CancellationToken cancellationToken)
+        {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
+            var query = _context.LostAndFoundItems.AsNoTracking().AsQueryable();
+
+            if (!string.IsNullOrWhiteSpace(status) && !status.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                query = query.Where(i => i.Status.ToLower() == status.Trim().ToLower());
+            }
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim().ToLower();
+                query = query.Where(i =>
+                    i.ItemName.ToLower().Contains(term) ||
+                    i.LocationFound.ToLower().Contains(term) ||
+                    (i.ClaimedByGuestName != null && i.ClaimedByGuestName.ToLower().Contains(term)));
+            }
+
+            var items = await query.OrderByDescending(i => i.DateFound).Take(150).ToListAsync(cancellationToken);
+            return Ok(items);
+        }
+
+        [HttpPost("lost-and-found")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
+        public async Task<IActionResult> CreateLostAndFound([FromBody] CreateLostAndFoundDto dto, CancellationToken cancellationToken)
+        {
+            var (allowed, caller) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed || caller is null) return Forbid();
+
+            var item = new LostAndFoundItem
+            {
+                ItemName = dto.ItemName.Trim(),
+                Description = dto.Description?.Trim(),
+                LocationFound = dto.LocationFound.Trim(),
+                RoomId = dto.RoomId,
+                FoundByName = string.IsNullOrWhiteSpace(dto.FoundByName) ? caller.FullName : dto.FoundByName.Trim(),
+                FoundByUserId = caller.UserId,
+                DateFound = dto.DateFound ?? DateTime.UtcNow,
+                Status = "Stored",
+                Notes = dto.Notes?.Trim()
+            };
+
+            _context.LostAndFoundItems.Add(item);
+            await _context.SaveChangesAsync(cancellationToken);
+
+            await _auditService.LogAsync(
+                action: "CreateLostAndFound",
+                category: "Housekeeping",
+                entityName: "LostAndFoundItem",
+                entityId: item.Id.ToString(),
+                details: $"Logged found item '{item.ItemName}' at {item.LocationFound}"
+            );
+
+            return Ok(item);
+        }
+
+        [HttpPatch("lost-and-found/{id:guid}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
+        public async Task<IActionResult> UpdateLostAndFound(Guid id, [FromBody] UpdateLostAndFoundDto dto, CancellationToken cancellationToken)
+        {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
+            var item = await _context.LostAndFoundItems.FirstOrDefaultAsync(i => i.Id == id, cancellationToken);
+            if (item is null) return NotFound(new { message = "Lost & Found item not found." });
+
+            item.Status = dto.Status.Trim();
+            if (item.Status.Equals("Claimed", StringComparison.OrdinalIgnoreCase))
+            {
+                item.ClaimedByGuestName = dto.ClaimedByGuestName?.Trim();
+                item.ClaimedByContact = dto.ClaimedByContact?.Trim();
+                item.ClaimedAt ??= DateTime.UtcNow;
+            }
+            if (dto.Notes is not null) item.Notes = dto.Notes.Trim();
+            item.UpdatedAt = DateTime.UtcNow;
+
+            await _context.SaveChangesAsync(cancellationToken);
+
+            await _auditService.LogAsync(
+                action: "UpdateLostAndFound",
+                category: "Housekeeping",
+                entityName: "LostAndFoundItem",
+                entityId: item.Id.ToString(),
+                details: $"Updated Lost & Found '{item.ItemName}' to status '{item.Status}'"
+            );
+
+            return Ok(item);
+        }
+
+        [HttpDelete("lost-and-found/{id:guid}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager}")]
+        public async Task<IActionResult> DeleteLostAndFound(Guid id, CancellationToken cancellationToken)
+        {
+            var item = await _context.LostAndFoundItems.FirstOrDefaultAsync(i => i.Id == id, cancellationToken);
+            if (item is null) return NotFound(new { message = "Lost & Found item not found." });
+
+            _context.LostAndFoundItems.Remove(item);
+            await _context.SaveChangesAsync(cancellationToken);
+            return NoContent();
         }
 
         // =========================================================================
@@ -619,7 +963,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     Message = $"{user.FullName} reported in Room #{room.RoomNumber}: {dto.Title}",
                     Type = "maintenance",
                     Link = "/pms/maintenance/work-orders",
-                    TargetRole = Roles.HotelService,
+                    TargetRole = Roles.HotelServiceManager,
                     CreatedAt = DateTime.UtcNow
                 });
             }
@@ -635,6 +979,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     Priority = isUrgent ? "Urgent" : "High",
                     Status = "Pending",
                     AssignedAttendant = "Housekeeping Staff",
+                    Notes = $"[Guest Request from {user.FullName}: {dto.Title.Trim()}] {dto.Details?.Trim()}".Trim(),
                     DueTime = dueTime,
                     CreatedAt = DateTime.UtcNow
                 };
@@ -647,7 +992,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     Message = $"{user.FullName} requested in Room #{room.RoomNumber}: {dto.Title} ({(dto.Details ?? "Amenity/Cleaning")})",
                     Type = "housekeeping",
                     Link = "/pms/housekeeping/tasks",
-                    TargetRole = Roles.HotelService,
+                    TargetRole = Roles.HotelServiceManager,
                     CreatedAt = DateTime.UtcNow
                 });
             }

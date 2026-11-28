@@ -21,12 +21,26 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
         public string EmploymentType { get; set; } = "Full-time";
         public string Status { get; set; } = "Active";
         public DateTime HireDate { get; set; }
+        public DateTime? LeavingDate { get; set; }
         public string? Shift { get; set; }
         public decimal? Salary { get; set; }
+        public decimal BonusAllowance { get; set; }
+        public decimal Deductions { get; set; }
+        public decimal NetSalary { get; set; }
+        public string PaymentMethod { get; set; } = "BankTransfer";
+        public string? BankName { get; set; }
+        public string? BankAccountNumber { get; set; }
+        public string? BankRoutingOrBranch { get; set; }
+        public string? NationalId { get; set; }
+        public string? TaxId { get; set; }
+        public DateTime? LastPaidAt { get; set; }
         public string? Address { get; set; }
         public string? Notes { get; set; }
         public string? UserId { get; set; }
         public string? UserEmail { get; set; }
+        public List<string> Roles { get; set; } = new();
+        public bool IsAccountActive { get; set; } = true;
+        public bool IsProtectedSuperAdmin { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
     }
@@ -64,11 +78,23 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
         public string EmploymentType { get; set; } = "Full-time";
         public string Status { get; set; } = "Active";
         public DateTime? HireDate { get; set; }
+        public DateTime? LeavingDate { get; set; }
         public string? Shift { get; set; }
         public decimal? Salary { get; set; }
+        public decimal? BonusAllowance { get; set; }
+        public decimal? Deductions { get; set; }
+        public string? PaymentMethod { get; set; }
+        public string? BankName { get; set; }
+        public string? BankAccountNumber { get; set; }
+        public string? BankRoutingOrBranch { get; set; }
+        public string? NationalId { get; set; }
+        public string? TaxId { get; set; }
         public string? Address { get; set; }
         public string? Notes { get; set; }
         public string? UserId { get; set; }
+        public string? Role { get; set; }
+        public string? Password { get; set; }
+        public bool CreateUserAccount { get; set; } = true;
     }
 
     public class UpdateStaffStatusDto

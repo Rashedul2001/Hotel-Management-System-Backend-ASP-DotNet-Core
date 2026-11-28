@@ -24,6 +24,17 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         [MaxLength(150)]
         public string AssignedAttendant { get; set; } = "Housekeeping Staff";
 
+        [MaxLength(100)]
+        public string? AssignedUserId { get; set; }
+
+        [MaxLength(100)]
+        public string? AssignedByUserId { get; set; }
+
+        [MaxLength(500)]
+        public string? Notes { get; set; }
+
+        public Guid? StaffTaskId { get; set; }
+
         [MaxLength(50)]
         public string DueTime { get; set; } = "14:00";
 

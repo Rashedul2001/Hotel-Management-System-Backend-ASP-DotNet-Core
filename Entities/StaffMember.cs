@@ -61,6 +61,34 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         [Column(TypeName = "decimal(18,2)")]
         public decimal? Salary { get; set; }
 
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal BonusAllowance { get; set; } = 0m;
+
+        [Column(TypeName = "decimal(18,2)")]
+        public decimal Deductions { get; set; } = 0m;
+
+        [MaxLength(40)]
+        public string PaymentMethod { get; set; } = "BankTransfer"; // BankTransfer, Cash, MobileBanking
+
+        [MaxLength(100)]
+        public string? BankName { get; set; }
+
+        [MaxLength(80)]
+        public string? BankAccountNumber { get; set; }
+
+        [MaxLength(100)]
+        public string? BankRoutingOrBranch { get; set; }
+
+        [MaxLength(80)]
+        public string? NationalId { get; set; }
+
+        [MaxLength(80)]
+        public string? TaxId { get; set; }
+
+        public DateTime? LastPaidAt { get; set; }
+
+        public DateTime? LeavingDate { get; set; }
+
         [MaxLength(300)]
         public string? Address { get; set; }
 

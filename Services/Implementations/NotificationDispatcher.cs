@@ -235,28 +235,35 @@ public sealed class NotificationDispatcher(
             pushEnabled = true
         };
 
-        try
-        {
-            await _hubContext.Clients
-                .Group(DashboardHub.StaffGroup)
-                .SendAsync("ReceiveNotification", signalRPayload, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "SignalR staff notification broadcast failed");
-        }
+        // Send SignalR + Web Push to targeted staff roles (or all PMS staff when targetRole == "Staff" / "All")
+        var targetRoleTokens = (targetRole ?? "Staff")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-        // Send Web Push to all staff users who have push subscriptions and PushNotificationsEnabled
-        var staffUserIds = await GetStaffUserIdsAsync(cancellationToken);
-        if (staffUserIds.Count > 0)
+        var targetUserIds = await GetStaffUserIdsAsync(targetRoleTokens, cancellationToken);
+        if (targetUserIds.Count > 0)
         {
             var disabledPushUsers = await _dbContext.UserProfiles
                 .AsNoTracking()
-                .Where(p => staffUserIds.Contains(p.UserId) && !p.PushNotificationsEnabled)
+                .Where(p => targetUserIds.Contains(p.UserId) && !p.PushNotificationsEnabled)
                 .Select(p => p.UserId)
                 .ToListAsync(cancellationToken);
 
-            var eligibleUserIds = staffUserIds.Except(disabledPushUsers).ToList();
+            var eligibleUserIds = targetUserIds.Except(disabledPushUsers).ToList();
+
+            foreach (var staffId in targetUserIds)
+            {
+                try
+                {
+                    await _hubContext.Clients
+                        .Group(DashboardHub.UserGroup(staffId))
+                        .SendAsync("ReceiveNotification", signalRPayload, cancellationToken);
+                }
+                catch
+                {
+                    // Ignore transient SignalR failure per connection
+                }
+            }
+
             if (eligibleUserIds.Count > 0)
             {
                 var subs = await _dbContext.PushSubscriptions
@@ -432,17 +439,27 @@ public sealed class NotificationDispatcher(
         }
     }
 
-    private async Task<HashSet<string>> GetStaffUserIdsAsync(CancellationToken cancellationToken)
+    private Task<HashSet<string>> GetStaffUserIdsAsync(CancellationToken cancellationToken) =>
+        GetStaffUserIdsAsync(null, cancellationToken);
+
+    private async Task<HashSet<string>> GetStaffUserIdsAsync(
+        string[]? roleTokens,
+        CancellationToken cancellationToken)
     {
-        var staffRoleNames = new[]
+        string[] staffRoleNames;
+        if (roleTokens is null || roleTokens.Length == 0 ||
+            roleTokens.Any(t => string.Equals(t, "Staff", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(t, "All", StringComparison.OrdinalIgnoreCase)))
         {
-            Roles.SuperAdmin,
-            Roles.Admin,
-            Roles.FrontDesk,
-            Roles.HotelService,
-            Roles.Restaurant,
-            Roles.Staff
-        };
+            staffRoleNames = Roles.PmsRoles;
+        }
+        else
+        {
+            staffRoleNames = roleTokens
+                .Where(t => !string.IsNullOrWhiteSpace(t))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
 
         var roleIds = await _dbContext.Roles
             .Where(r => r.Name != null && staffRoleNames.Contains(r.Name))

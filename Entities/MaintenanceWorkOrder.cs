@@ -27,6 +27,16 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         [MaxLength(150)]
         public string AssignedTechnician { get; set; } = "Maintenance Staff";
 
+        [MaxLength(100)]
+        public string? AssignedUserId { get; set; }
+
+        [MaxLength(100)]
+        public string? AssignedByUserId { get; set; }
+
+        public decimal? EstimatedCost { get; set; }
+
+        public Guid? StaffTaskId { get; set; }
+
         [MaxLength(500)]
         public string? Description { get; set; }
 

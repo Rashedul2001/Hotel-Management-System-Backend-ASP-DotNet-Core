@@ -6,6 +6,7 @@ using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
 using Hotel_Management_System_Backend_dotNet.Hubs;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -18,19 +19,42 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
     public class MaintenanceController(
         ApplicationDbContext context,
         IAuditService auditService,
-        IHubContext<DashboardHub> hubContext) : ControllerBase
+        IHubContext<DashboardHub> hubContext,
+        UserManager<ApplicationUser> userManager,
+        INotificationDispatcher notificationDispatcher,
+        IPmsAccessService pmsAccessService) : ControllerBase
     {
         private readonly ApplicationDbContext _context = context;
         private readonly IAuditService _auditService = auditService;
         private readonly IHubContext<DashboardHub> _hubContext = hubContext;
+        private readonly UserManager<ApplicationUser> _userManager = userManager;
+        private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+        private readonly IPmsAccessService _pmsAccessService = pmsAccessService;
+
+        private async Task<(bool Allowed, PmsCallerContext? Caller)> EnsureMaintenanceAccessAsync(CancellationToken ct)
+        {
+            var caller = await _pmsAccessService.GetCallerContextAsync(User, ct);
+            if (caller is null) return (false, null);
+            if (caller.IsAdmin || caller.IsHotelServiceManager) return (true, caller);
+            if (caller.IsStaff &&
+                (caller.CanAccessDepartmentScope("Maintenance") ||
+                 caller.CanAccessDepartmentScope("Engineering") ||
+                 caller.CanAccessDepartmentScope("HotelService")))
+            {
+                return (true, caller);
+            }
+            return (false, caller);
+        }
 
         // =========================================================================
         // 1. DASHBOARD OVERVIEW & KPIS
         // =========================================================================
         [HttpGet("dashboard")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> GetDashboard(CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureMaintenanceAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
             var workOrders = await _context.MaintenanceWorkOrders
                 .Include(w => w.Room)
                 .AsNoTracking()
@@ -117,7 +141,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // 2. LIST WORK ORDERS (WITH FILTERS & PAGINATION)
         // =========================================================================
         [HttpGet("work-orders")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> GetWorkOrders(
             [FromQuery] string? severity,
             [FromQuery] string? status,
@@ -128,6 +152,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             [FromQuery] int pageSize = 50,
             CancellationToken cancellationToken = default)
         {
+            var (allowed, _) = await EnsureMaintenanceAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var query = _context.MaintenanceWorkOrders
                 .Include(w => w.Room)
                 .AsNoTracking()
@@ -177,6 +204,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     w.Severity,
                     w.Status,
                     w.AssignedTechnician,
+                    w.AssignedUserId,
+                    w.EstimatedCost,
+                    w.StaffTaskId,
                     w.Description,
                     w.ReportedAt,
                     w.ResolvedAt
@@ -211,17 +241,34 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             public string? AssignedTechnician { get; set; }
 
+            public string? AssignedUserId { get; set; }
+
+            public decimal? EstimatedCost { get; set; }
+
             public string? Description { get; set; }
         }
 
         [HttpPost("work-orders")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> CreateWorkOrder(
             [FromBody] CreateMaintenanceWorkOrderDto dto,
             CancellationToken cancellationToken)
         {
+            var (allowed, caller) = await EnsureMaintenanceAccessAsync(cancellationToken);
+            if (!allowed || caller is null) return Forbid();
+
             var severity = !string.IsNullOrWhiteSpace(dto.Severity) ? dto.Severity.Trim() : "Medium";
             var technician = !string.IsNullOrWhiteSpace(dto.AssignedTechnician) ? dto.AssignedTechnician.Trim() : "Maintenance Staff";
+
+            ApplicationUser? assignee = null;
+            if (!string.IsNullOrWhiteSpace(dto.AssignedUserId))
+            {
+                assignee = await _userManager.FindByIdAsync(dto.AssignedUserId.Trim());
+                if (assignee != null)
+                {
+                    technician = assignee.FullName;
+                }
+            }
 
             Room? room = null;
             if (dto.RoomId.HasValue)
@@ -251,9 +298,33 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Severity = severity,
                 Status = "Open",
                 AssignedTechnician = technician,
+                AssignedUserId = assignee?.Id,
+                AssignedByUserId = caller.UserId,
+                EstimatedCost = dto.EstimatedCost,
                 Description = dto.Description?.Trim(),
                 ReportedAt = DateTime.UtcNow
             };
+
+            if (assignee != null)
+            {
+                var staffTask = new StaffTask
+                {
+                    Title = $"Maintenance: {workOrder.Title} ({workOrder.Location})",
+                    Description = workOrder.Description ?? $"Severity: {severity} work order at {workOrder.Location}.",
+                    Category = "Maintenance",
+                    Priority = severity == "Critical" ? "Urgent" : severity,
+                    Status = "Pending",
+                    DepartmentId = assignee.DepartmentId ?? caller.DepartmentId,
+                    AssignedToUserId = assignee.Id,
+                    AssignedByUserId = caller.UserId,
+                    LinkedEntityType = "MaintenanceWorkOrder",
+                    LinkedEntityId = workOrder.Id.ToString(),
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                _context.StaffTasks.Add(staffTask);
+                workOrder.StaffTaskId = staffTask.Id;
+            }
 
             _context.MaintenanceWorkOrders.Add(workOrder);
 
@@ -264,11 +335,26 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Message = $"Severity: {severity} at {dto.Location}. Assigned to {technician}.",
                 Type = "maintenance",
                 Link = "/pms/maintenance/work-orders",
-                TargetRole = Roles.HotelService,
+                TargetRole = Roles.HotelServiceManager,
                 CreatedAt = DateTime.UtcNow
             });
 
             await _context.SaveChangesAsync(cancellationToken);
+
+            if (assignee != null)
+            {
+                await _notificationDispatcher.DispatchToUserAsync(
+                    assignee.Id,
+                    new NotificationDispatchRequest(
+                        Title: $"Maintenance Work Order Assigned: {workOrder.Title}",
+                        Message: $"Location: {workOrder.Location}. Severity: {severity}. Assigned by {caller.FullName}.",
+                        Type: "task",
+                        Link: "/pms/tasks/assigned"
+                    ),
+                    NotificationCategory.General,
+                    saveToDatabase: true,
+                    cancellationToken: cancellationToken);
+            }
 
             await _auditService.LogAsync(
                 action: "CreateMaintenanceWorkOrder",
@@ -295,7 +381,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // 4. GET SINGLE WORK ORDER
         // =========================================================================
         [HttpGet("work-orders/{id:guid}")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> GetWorkOrderById(Guid id, CancellationToken cancellationToken)
         {
             var order = await _context.MaintenanceWorkOrders
@@ -321,7 +407,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         [HttpPatch("work-orders/{id:guid}/status")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> UpdateStatus(
             Guid id,
             [FromBody] UpdateWorkOrderStatusDto dto,
@@ -336,8 +422,26 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = "Work order not found." });
             }
 
+            var (allowed, _) = await EnsureMaintenanceAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var nextStatus = dto.Status.Trim();
             order.Status = nextStatus;
+
+            if (order.StaffTaskId.HasValue)
+            {
+                var st = await _context.StaffTasks.FirstOrDefaultAsync(x => x.Id == order.StaffTaskId.Value, cancellationToken);
+                if (st != null)
+                {
+                    st.Status = nextStatus.Equals("Resolved", StringComparison.OrdinalIgnoreCase)
+                        ? "Done"
+                        : nextStatus.Equals("Open", StringComparison.OrdinalIgnoreCase)
+                            ? "Pending"
+                            : "InProgress";
+                    st.CompletedAt = st.Status == "Done" ? DateTime.UtcNow : null;
+                    st.UpdatedAt = DateTime.UtcNow;
+                }
+            }
 
             if (nextStatus.Equals("Resolved", StringComparison.OrdinalIgnoreCase))
             {
@@ -386,25 +490,86 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // =========================================================================
         public sealed class AssignTechnicianDto
         {
-            [Required]
             public string TechnicianName { get; set; } = string.Empty;
+            public string? UserId { get; set; }
         }
 
         [HttpPatch("work-orders/{id:guid}/assign")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> AssignTechnician(
             Guid id,
             [FromBody] AssignTechnicianDto dto,
             CancellationToken cancellationToken)
         {
+            var (allowed, caller) = await EnsureMaintenanceAccessAsync(cancellationToken);
+            if (!allowed || caller is null) return Forbid();
+
             var order = await _context.MaintenanceWorkOrders.FirstOrDefaultAsync(w => w.Id == id, cancellationToken);
             if (order is null)
             {
                 return NotFound(new { message = "Work order not found." });
             }
 
-            order.AssignedTechnician = dto.TechnicianName.Trim();
+            ApplicationUser? assignee = null;
+            if (!string.IsNullOrWhiteSpace(dto.UserId))
+            {
+                assignee = await _userManager.FindByIdAsync(dto.UserId.Trim());
+            }
+
+            order.AssignedTechnician = assignee?.FullName ?? (string.IsNullOrWhiteSpace(dto.TechnicianName) ? "Maintenance Staff" : dto.TechnicianName.Trim());
+            order.AssignedUserId = assignee?.Id;
+            order.AssignedByUserId = caller.UserId;
+
+            if (assignee != null)
+            {
+                StaffTask? staffTask = order.StaffTaskId.HasValue
+                    ? await _context.StaffTasks.FirstOrDefaultAsync(st => st.Id == order.StaffTaskId.Value, cancellationToken)
+                    : null;
+
+                if (staffTask is null)
+                {
+                    staffTask = new StaffTask
+                    {
+                        Title = $"Maintenance: {order.Title} ({order.Location})",
+                        Description = order.Description ?? $"Assigned work order ({order.Severity} severity).",
+                        Category = "Maintenance",
+                        Priority = order.Severity == "Critical" ? "Urgent" : order.Severity,
+                        Status = order.Status == "Resolved" ? "Done" : "Pending",
+                        DepartmentId = assignee.DepartmentId ?? caller.DepartmentId,
+                        AssignedToUserId = assignee.Id,
+                        AssignedByUserId = caller.UserId,
+                        LinkedEntityType = "MaintenanceWorkOrder",
+                        LinkedEntityId = order.Id.ToString(),
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    _context.StaffTasks.Add(staffTask);
+                    order.StaffTaskId = staffTask.Id;
+                }
+                else
+                {
+                    staffTask.AssignedToUserId = assignee.Id;
+                    staffTask.AssignedByUserId = caller.UserId;
+                    staffTask.UpdatedAt = DateTime.UtcNow;
+                }
+            }
+
             await _context.SaveChangesAsync(cancellationToken);
+
+            if (assignee != null)
+            {
+                await _notificationDispatcher.DispatchToUserAsync(
+                    assignee.Id,
+                    new NotificationDispatchRequest(
+                        Title: $"Maintenance Assigned: {order.Title}",
+                        Message: $"Location: {order.Location} ({order.Severity}). Assigned by {caller.FullName}.",
+                        Type: "task",
+                        Link: "/pms/tasks/assigned"
+                    ),
+                    NotificationCategory.General,
+                    saveToDatabase: true,
+                    cancellationToken: cancellationToken);
+            }
 
             return Ok(order);
         }
@@ -419,12 +584,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         [HttpPost("work-orders/{id:guid}/resolve")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> ResolveWorkOrder(
             Guid id,
             [FromBody] ResolveWorkOrderDto dto,
             CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureMaintenanceAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var order = await _context.MaintenanceWorkOrders
                 .Include(w => w.Room)
                 .FirstOrDefaultAsync(w => w.Id == id, cancellationToken);
@@ -436,6 +604,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             order.Status = "Resolved";
             order.ResolvedAt = DateTime.UtcNow;
+
+            if (order.StaffTaskId.HasValue)
+            {
+                var st = await _context.StaffTasks.FirstOrDefaultAsync(x => x.Id == order.StaffTaskId.Value, cancellationToken);
+                if (st != null)
+                {
+                    st.Status = "Done";
+                    st.CompletedAt = DateTime.UtcNow;
+                    st.UpdatedAt = DateTime.UtcNow;
+                }
+            }
             if (!string.IsNullOrWhiteSpace(dto.ResolutionNotes))
             {
                 order.Description = string.IsNullOrWhiteSpace(order.Description)
@@ -506,18 +685,26 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // 8. LIST ACTIVE MAINTENANCE TECHNICIANS
         // =========================================================================
         [HttpGet("staff")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelService},{Roles.FrontDesk},{Roles.Staff}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> GetMaintenanceStaff(CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureMaintenanceAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var staff = await _context.StaffMembers
                 .AsNoTracking()
                 .Include(s => s.Department)
-                .Where(s => s.Department != null && s.Department.Name.Contains("Maintenance") && s.Status == "Active")
+                .Where(s => s.Department != null &&
+                            (s.Department.Name.Contains("Maintenance") ||
+                             s.Department.Name.Contains("Engineering") ||
+                             s.Department.Name.Contains("Hotel")) &&
+                            s.Status == "Active")
                 .OrderBy(s => s.FirstName)
                 .Select(s => new
                 {
                     s.Id,
                     s.StaffCode,
+                    s.UserId,
                     FullName = s.FirstName + " " + s.LastName,
                     s.Email,
                     s.Phone,

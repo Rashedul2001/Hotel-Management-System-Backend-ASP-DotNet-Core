@@ -1023,7 +1023,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
 		[HttpPatch("{id:guid}/featured")]
 		[HttpPut("{id:guid}/featured")]
-		[Authorize(Policy = "StaffAccess")]
+		[Authorize(Policy = "AdminOnly")]
 		public async Task<ActionResult<RoomResponseDto>> UpdateRoomFeatured(
 			Guid id,
 			[FromBody] UpdateRoomFeaturedRequest? dto,

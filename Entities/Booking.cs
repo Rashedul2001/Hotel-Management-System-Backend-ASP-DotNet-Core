@@ -52,6 +52,15 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         public DateTime? CheckedOutAt { get; set; }
         public DateTime? ReviewReminderSentAt { get; set; }
 
+        // Booking attribution & folio summary fields
+        public string BookingSource { get; set; } = "Website"; // Website | WalkIn | Phone | Corporate
+        public string? CreatedByStaffId { get; set; }
+        public decimal DiscountAmount { get; set; } = 0m;
+        public decimal TaxAmount { get; set; } = 0m;
+
+        public ICollection<FolioCharge> FolioCharges { get; set; } = new List<FolioCharge>();
+        public ICollection<FolioPayment> FolioPayments { get; set; } = new List<FolioPayment>();
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
         public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     }

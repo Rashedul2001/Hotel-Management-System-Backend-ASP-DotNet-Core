@@ -17,6 +17,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.UserManagement
         public string? LinkedStaffId { get; set; }
         public string? LinkedStaffCode { get; set; }
         public string? DesignationTitle { get; set; }
+        public bool IsProtectedSuperAdmin { get; set; }
         public bool IsActive { get; set; }
         public bool PhoneNumberConfirmed { get; set; }
         public bool EmailConfirmed { get; set; }

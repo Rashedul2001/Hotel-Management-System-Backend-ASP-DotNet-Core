@@ -433,7 +433,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // GET ALL RESERVATIONS (STAFF / FRONT DESK / PMS)
         // =========================================================
         [HttpGet]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.FrontDeskManager},{Roles.FinanceManager}")]
         public async Task<ActionResult<List<BookingResponseDto>>> GetReservations(
             [FromQuery] string? search,
             [FromQuery] string? status,
@@ -448,6 +448,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .AsNoTracking()
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .AsQueryable();
 
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -530,7 +532,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK SUMMARY (KPI COUNTERS FOR DASHBOARD & QUEUES)
         // =========================================================
         [HttpGet("front-desk-summary")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Policy = "FrontDeskAccess")]
         public async Task<IActionResult> GetFrontDeskSummary(CancellationToken cancellationToken)
         {
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -590,7 +592,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // CALENDAR TAPE CHART DATA
         // =========================================================
         [HttpGet("calendar")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Policy = "FrontDeskAccess")]
         public async Task<IActionResult> GetCalendarData(
             [FromQuery] int? year,
             [FromQuery] int? month,
@@ -670,7 +672,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CREATE WALK-IN / MANUAL RESERVATION
         // =========================================================
         [HttpPost("staff-create")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Policy = "FrontDeskAccess")]
         public async Task<ActionResult<BookingResponseDto>> StaffCreateBooking(
             [FromBody] StaffCreateBookingRequestDto dto,
             CancellationToken cancellationToken)
@@ -707,13 +709,75 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 ? dto.TotalPrice.Value
                 : room.Price * nights;
 
-            var user = await _userManager.GetUserAsync(User);
-            var assignedUserId = user?.Id;
-            if (string.IsNullOrEmpty(assignedUserId))
+            var staffUser = await _userManager.GetUserAsync(User);
+            var guestName = string.IsNullOrWhiteSpace(dto.GuestName) ? "Walk-in Guest" : dto.GuestName.Trim();
+            var guestEmail = string.IsNullOrWhiteSpace(dto.GuestEmail) ? string.Empty : dto.GuestEmail.Trim();
+            var guestPhone = string.IsNullOrWhiteSpace(dto.GuestPhone) ? "+880 1700-000000" : dto.GuestPhone.Trim();
+            var bookingSource = string.IsNullOrWhiteSpace(dto.BookingSource) ? "WalkIn" : dto.BookingSource.Trim();
+
+            string? assignedGuestUserId = null;
+            string? createdTempPassword = null;
+
+            var hasRealGuestEmail = !string.IsNullOrWhiteSpace(guestEmail) &&
+                                    guestEmail.Contains('@') &&
+                                    !guestEmail.Equals("frontdesk@velora.com", StringComparison.OrdinalIgnoreCase);
+
+            if (hasRealGuestEmail)
             {
-                var adminUser = await _userManager.FindByEmailAsync("admin@velora.com") ??
-                                await _dbContext.Users.FirstOrDefaultAsync(cancellationToken);
-                assignedUserId = adminUser?.Id ?? "00000000-0000-0000-0000-000000000000";
+                var existingGuest = await _userManager.FindByEmailAsync(guestEmail);
+                if (existingGuest is not null)
+                {
+                    assignedGuestUserId = existingGuest.Id;
+                }
+                else if (dto.CreateGuestAccount)
+                {
+                    var tempPassword = $"Velora@{Random.Shared.Next(1000, 9999)}aB";
+                    var newGuestUser = new ApplicationUser
+                    {
+                        FullName = guestName,
+                        Email = guestEmail,
+                        UserName = guestEmail,
+                        PhoneNumber = guestPhone,
+                        EmailConfirmed = true,
+                        CreatedAt = DateTime.UtcNow
+                    };
+
+                    var createResult = await _userManager.CreateAsync(newGuestUser, tempPassword);
+                    if (createResult.Succeeded)
+                    {
+                        await _userManager.AddToRoleAsync(newGuestUser, Roles.Guest);
+                        _dbContext.UserProfiles.Add(new UserProfile
+                        {
+                            UserId = newGuestUser.Id,
+                            PreferredName = guestName
+                        });
+                        assignedGuestUserId = newGuestUser.Id;
+                        createdTempPassword = tempPassword;
+                    }
+                    else
+                    {
+                        _logger.LogWarning("Auto guest creation skipped for {Email}: {Errors}",
+                            guestEmail,
+                            string.Join(", ", createResult.Errors.Select(e => e.Description)));
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(guestEmail))
+            {
+                guestEmail = "frontdesk@velora.com";
+            }
+
+            // Never assign walk-in reservation ownership to the staff member if no guest account matched
+            if (string.IsNullOrEmpty(assignedGuestUserId))
+            {
+                assignedGuestUserId = staffUser?.Id;
+                if (string.IsNullOrEmpty(assignedGuestUserId))
+                {
+                    var adminUser = await _userManager.FindByEmailAsync("admin@velora.com") ??
+                                    await _dbContext.Users.FirstOrDefaultAsync(cancellationToken);
+                    assignedGuestUserId = adminUser?.Id ?? "00000000-0000-0000-0000-000000000000";
+                }
             }
 
             var initialStatus = BookingStatus.Confirmed;
@@ -724,41 +788,98 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 room.Status = Statuses.Occupied;
             }
 
+            var isPaidNow = string.Equals(dto.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase);
+            var paymentMethod = string.IsNullOrWhiteSpace(dto.PaymentMethod)
+                ? (isPaidNow ? "Cash" : "Pay at Hotel")
+                : dto.PaymentMethod.Trim();
+
             var booking = new Booking
             {
                 Id = Guid.NewGuid(),
                 RoomId = room.Id,
                 Room = room,
-                UserId = assignedUserId,
+                UserId = assignedGuestUserId,
+                BookingSource = bookingSource,
+                CreatedByStaffId = staffUser?.Id,
                 CheckInDate = dto.CheckInDate,
                 CheckOutDate = dto.CheckOutDate,
                 GuestsCount = Math.Clamp(dto.GuestsCount, 1, room.Capacity),
                 TotalPrice = totalPrice,
                 Status = initialStatus,
-                IsBookingForSomeoneElse = false,
-                GuestName = string.IsNullOrWhiteSpace(dto.GuestName) ? "Walk-in Guest" : dto.GuestName.Trim(),
-                GuestEmail = string.IsNullOrWhiteSpace(dto.GuestEmail) ? "frontdesk@velora.com" : dto.GuestEmail.Trim(),
-                GuestPhone = string.IsNullOrWhiteSpace(dto.GuestPhone) ? "+880 1700-000000" : dto.GuestPhone.Trim(),
+                IsBookingForSomeoneElse = string.Equals(assignedGuestUserId, staffUser?.Id, StringComparison.Ordinal) && hasRealGuestEmail,
+                GuestName = guestName,
+                GuestEmail = guestEmail,
+                GuestPhone = guestPhone,
                 SpecialRequests = dto.SpecialRequests?.Trim(),
                 ArrivalTime = dto.ArrivalTime?.Trim() ?? "14:00",
-                PaymentMethod = dto.PaymentMethod ?? "Cash",
+                PaymentMethod = paymentMethod,
                 TransactionId = "FO-" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant(),
-                PaidAt = string.Equals(dto.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase) ? DateTime.UtcNow : null,
+                PaidAt = isPaidNow ? DateTime.UtcNow : null,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow
             };
 
             _dbContext.Bookings.Add(booking);
+
+            if (isPaidNow && totalPrice > 0)
+            {
+                _dbContext.FolioPayments.Add(new FolioPayment
+                {
+                    BookingId = booking.Id,
+                    TransactionType = "Payment",
+                    PaymentMethod = paymentMethod,
+                    Amount = totalPrice,
+                    ReferenceNumber = booking.TransactionId,
+                    Notes = $"{bookingSource} payment collected at Front Desk",
+                    ProcessedByUserId = staffUser?.Id,
+                    PaidAt = booking.PaidAt ?? DateTime.UtcNow
+                });
+
+                _dbContext.FinanceTransactions.Add(new FinanceTransaction
+                {
+                    Type = "Income",
+                    Category = "RoomBooking",
+                    Title = $"Room #{room.RoomNumber} {bookingSource} Payment — {guestName}",
+                    Description = $"Ref: {booking.TransactionId}",
+                    Amount = totalPrice,
+                    PaymentMethod = paymentMethod,
+                    ReferenceType = "Booking",
+                    ReferenceId = booking.Id.ToString(),
+                    RecordedByUserId = staffUser?.Id,
+                    TransactionDate = DateTime.UtcNow
+                });
+            }
+
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            var confNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
+
+            if (!string.IsNullOrEmpty(createdTempPassword) && hasRealGuestEmail)
+            {
+                try
+                {
+                    await _emailService.SendWalkInWelcomeEmailAsync(
+                        guestEmail,
+                        guestName,
+                        createdTempPassword,
+                        confNumber,
+                        $"{GetFrontendBaseUrl()}/login",
+                        cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed sending walk-in welcome email to {Email}", guestEmail);
+                }
+            }
 
             await _notificationDispatcher.DispatchToStaffAsync(
                 new NotificationDispatchRequest(
                     Title: $"Front Desk: New {initialStatus} Reservation",
-                    Message: $"Room #{room.RoomNumber} ({room.Category}) booked for {booking.GuestName} from {booking.CheckInDate} to {booking.CheckOutDate}.",
+                    Message: $"Room #{room.RoomNumber} ({room.Category}) booked for {booking.GuestName} ({(isPaidNow ? "Paid" : "Pay Later")}) from {booking.CheckInDate} to {booking.CheckOutDate}.",
                     Type: "booking",
                     Link: "/pms/reservations"
                 ),
-                targetRole: "Staff",
+                targetRole: Roles.FrontDeskManager,
                 saveToDatabase: true,
                 cancellationToken: cancellationToken);
 
@@ -780,12 +901,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CHECK-IN GUEST
         // =========================================================
         [HttpPost("{id:guid}/check-in")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Policy = "FrontDeskAccess")]
         public async Task<ActionResult<BookingResponseDto>> CheckInGuest(Guid id, CancellationToken cancellationToken)
         {
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
 
             if (booking is null)
@@ -810,7 +933,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     Type: "booking",
                     Link: "/pms/front-desk"
                 ),
-                targetRole: "Staff",
+                targetRole: Roles.FrontDeskManager,
                 saveToDatabase: true,
                 cancellationToken: cancellationToken);
 
@@ -851,12 +974,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CHECK-OUT GUEST
         // =========================================================
         [HttpPost("{id:guid}/check-out")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Policy = "FrontDeskAccess")]
         public async Task<ActionResult<BookingResponseDto>> CheckOutGuest(Guid id, CancellationToken cancellationToken)
         {
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
 
             if (booking is null)
@@ -901,7 +1026,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     Type: "housekeeping",
                     Link: "/pms/housekeeping"
                 ),
-                targetRole: Roles.HotelService,
+                targetRole: Roles.HotelServiceManager,
                 saveToDatabase: true,
                 cancellationToken: cancellationToken);
 
@@ -942,7 +1067,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: ROOM TRANSFER / REASSIGN ROOM
         // =========================================================
         [HttpPost("{id:guid}/reassign-room")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Policy = "FrontDeskAccess")]
         public async Task<ActionResult<BookingResponseDto>> ReassignRoom(
             Guid id,
             [FromBody] ReassignRoomRequestDto dto,
@@ -950,6 +1075,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         {
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
 
             if (booking is null)
@@ -997,7 +1124,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Message = $"Guest {booking.GuestName} transferred from Room #{oldRoom?.RoomNumber ?? 0} to Room #{newRoom.RoomNumber}.",
                 Type = "booking",
                 Link = "/pms/front-desk",
-                TargetRole = "Staff",
+                TargetRole = Roles.FrontDeskManager,
                 CreatedAt = DateTime.UtcNow
             });
 
@@ -1020,7 +1147,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: UPDATE STATUS (Confirmed, CheckedIn, Completed, Cancelled, NoShow)
         // =========================================================
         [HttpPatch("{id:guid}/status")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Policy = "FrontDeskAccess")]
         public async Task<ActionResult<BookingResponseDto>> UpdateBookingStatus(
             Guid id,
             [FromBody] UpdateBookingStatusRequestDto dto,
@@ -1029,6 +1156,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
 
             if (booking is null)
@@ -1112,7 +1241,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: UPDATE DETAILS (Guest info, dates, notes)
         // =========================================================
         [HttpPatch("{id:guid}/details")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Policy = "FrontDeskAccess")]
         public async Task<ActionResult<BookingResponseDto>> UpdateBookingDetails(
             Guid id,
             [FromBody] UpdateBookingDetailsRequestDto dto,
@@ -1121,6 +1250,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
 
             if (booking is null)
@@ -1176,7 +1307,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK CASHIER: SETTLE FOLIO PAYMENT
         // =========================================================
         [HttpPost("{id:guid}/settle-payment")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.FrontDeskManager},{Roles.FinanceManager}")]
         public async Task<ActionResult<BookingResponseDto>> SettlePayment(
             Guid id,
             [FromBody] SettlePaymentRequestDto dto,
@@ -1185,6 +1316,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
 
             if (booking is null)
@@ -1192,19 +1325,75 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = "Reservation not found." });
             }
 
+            var staffUser = await _userManager.GetUserAsync(User);
             var method = string.IsNullOrWhiteSpace(dto.PaymentMethod) ? "Cash" : dto.PaymentMethod.Trim();
+
+            var chargesTotal = (decimal)booking.TotalPrice - booking.DiscountAmount + booking.TaxAmount + (booking.FolioCharges?.Sum(c => c.Amount) ?? 0m);
+            var netPaidBefore = (booking.FolioPayments?.Where(p => p.TransactionType != "Refund").Sum(p => p.Amount) ?? 0m)
+                              - (booking.FolioPayments?.Where(p => p.TransactionType == "Refund").Sum(p => p.Amount) ?? 0m);
+            if (netPaidBefore == 0m && booking.PaidAt.HasValue)
+            {
+                netPaidBefore = chargesTotal;
+            }
+            var remainingBefore = Math.Max(0m, chargesTotal - netPaidBefore);
+
+            var paymentAmount = dto.Amount.HasValue && dto.Amount.Value > 0
+                ? (decimal)dto.Amount.Value
+                : (remainingBefore > 0m ? remainingBefore : (decimal)booking.TotalPrice);
+
+            var txnRef = "CASHIER-" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
             booking.PaymentMethod = method;
-            booking.PaidAt = DateTime.UtcNow;
-            booking.TransactionId = "CASHIER-" + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+            booking.TransactionId = txnRef;
             booking.UpdatedAt = DateTime.UtcNow;
+
+            if (netPaidBefore + paymentAmount >= chargesTotal)
+            {
+                booking.PaidAt ??= DateTime.UtcNow;
+                var unsettledOrders = await _dbContext.RoomServiceOrders
+                    .Where(o => o.BookingId == booking.Id && o.PaymentStatus == "RoomCharge" && o.Status != "Cancelled")
+                    .ToListAsync(cancellationToken);
+                foreach (var order in unsettledOrders)
+                {
+                    order.PaymentStatus = "Paid";
+                    order.PaymentMethod = method;
+                }
+            }
+
+            var folioPayment = new FolioPayment
+            {
+                BookingId = booking.Id,
+                TransactionType = "Payment",
+                PaymentMethod = method,
+                Amount = paymentAmount,
+                ReferenceNumber = txnRef,
+                Notes = string.IsNullOrWhiteSpace(dto.Note) ? "Settled via Front Desk Cashier" : dto.Note.Trim(),
+                ProcessedByUserId = staffUser?.Id,
+                PaidAt = DateTime.UtcNow
+            };
+            _dbContext.FolioPayments.Add(folioPayment);
+            booking.FolioPayments?.Add(folioPayment);
+
+            _dbContext.FinanceTransactions.Add(new FinanceTransaction
+            {
+                Type = "Income",
+                Category = "RoomBooking",
+                Title = $"Cashier Payment: Room #{booking.Room?.RoomNumber ?? 0} ({booking.GuestName})",
+                Description = $"Folio settlement Ref {txnRef}",
+                Amount = paymentAmount,
+                PaymentMethod = method,
+                ReferenceType = "Booking",
+                ReferenceId = booking.Id.ToString(),
+                RecordedByUserId = staffUser?.Id,
+                TransactionDate = DateTime.UtcNow
+            });
 
             _dbContext.Notifications.Add(new Notification
             {
                 Title = $"Cashier Folio Settled: {booking.GuestName}",
-                Message = $"Payment of ৳{booking.TotalPrice:N0} settled via {method} for Room #{booking.Room?.RoomNumber ?? 0}.",
+                Message = $"Payment of ৳{paymentAmount:N0} settled via {method} for Room #{booking.Room?.RoomNumber ?? 0}.",
                 Type = "payment",
                 Link = "/pms/front-desk/cashier",
-                TargetRole = "Staff",
+                TargetRole = Roles.FrontDeskManager,
                 CreatedAt = DateTime.UtcNow
             });
 
@@ -1215,9 +1404,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Payments",
                 entityName: "Booking",
                 entityId: booking.Id.ToString(),
-                details: $"Cashier settled payment of ৳{booking.TotalPrice:N0} via {method} for {booking.GuestName} (Room #{booking.Room?.RoomNumber ?? 0})",
-                newValues: new { Amount = booking.TotalPrice, Method = method, TransactionId = booking.TransactionId }
+                details: $"Cashier settled payment of ৳{paymentAmount:N0} via {method} for {booking.GuestName} (Room #{booking.Room?.RoomNumber ?? 0})",
+                newValues: new { Amount = paymentAmount, Method = method, TransactionId = booking.TransactionId }
             );
+
+            await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync(
+                "DashboardUpdated",
+                new { type = "payment", bookingId = booking.Id, amount = paymentAmount },
+                cancellationToken);
 
             return Ok(MapToBookingResponse(booking));
         }
@@ -1226,25 +1420,29 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK CASHIER: TRANSACTIONS & REVENUE SUMMARY
         // =========================================================
         [HttpGet("cashier-transactions")]
-        [Authorize(Policy = "StaffAccess")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.FrontDeskManager},{Roles.FinanceManager}")]
         public async Task<IActionResult> GetCashierTransactions(CancellationToken cancellationToken)
         {
             var today = DateTime.UtcNow.Date;
 
-            var paidBookings = await _dbContext.Bookings
+            var folioPayments = await _dbContext.FolioPayments
+                .AsNoTracking()
+                .Include(fp => fp.Booking)
+                    .ThenInclude(b => b!.Room)
+                .OrderByDescending(fp => fp.PaidAt)
+                .Take(100)
+                .ToListAsync(cancellationToken);
+
+            var folioBookingIdsWithRows = folioPayments.Select(fp => fp.BookingId).ToHashSet();
+
+            var legacyPaidBookings = await _dbContext.Bookings
                 .AsNoTracking()
                 .Include(b => b.Room)
-                .Where(b => b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled)
+                .Where(b => b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled && !folioBookingIdsWithRows.Contains(b.Id))
                 .OrderByDescending(b => b.PaidAt)
                 .Take(50)
                 .ToListAsync(cancellationToken);
 
-            var todayPaid = paidBookings.Where(b => b.PaidAt.HasValue && b.PaidAt.Value.Date == today).ToList();
-            var roomCollectedToday = todayPaid.Sum(b => (long)b.TotalPrice);
-            var roomCashTotal = todayPaid.Where(b => b.PaymentMethod != null && b.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(b => (long)b.TotalPrice);
-            var roomCardTotal = todayPaid.Where(b => b.PaymentMethod != null && (b.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || b.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase))).Sum(b => (long)b.TotalPrice);
-
-            // Integrate paid room service and dining transactions into cashier revenue
             var paidRoomOrders = await _dbContext.RoomServiceOrders
                 .AsNoTracking()
                 .Include(o => o.Booking)
@@ -1253,41 +1451,88 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .Take(50)
                 .ToListAsync(cancellationToken);
 
-            var todayPaidOrders = paidRoomOrders.Where(o => (o.DeliveredAt ?? o.OrderTime).Date == today).ToList();
-            var ordersCollectedToday = todayPaidOrders.Sum(o => (long)o.TotalAmount);
-            var ordersCashTotal = todayPaidOrders.Where(o => o.PaymentMethod != null && o.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(o => (long)o.TotalAmount);
-            var ordersCardTotal = todayPaidOrders.Where(o => o.PaymentMethod != null && (o.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || o.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase))).Sum(o => (long)o.TotalAmount);
+            var folioNetSigned = (FolioPayment fp) => string.Equals(fp.TransactionType, "Refund", StringComparison.OrdinalIgnoreCase)
+                ? -fp.Amount
+                : fp.Amount;
 
-            var totalCollectedToday = roomCollectedToday + ordersCollectedToday;
-            var cashTotal = roomCashTotal + ordersCashTotal;
-            var cardTotal = roomCardTotal + ordersCardTotal;
+            var todayFolio = folioPayments.Where(fp => fp.PaidAt.Date == today).ToList();
+            var todayLegacy = legacyPaidBookings.Where(b => b.PaidAt.HasValue && b.PaidAt.Value.Date == today).ToList();
+            var todayPaidOrders = paidRoomOrders.Where(o => (o.DeliveredAt ?? o.OrderTime).Date == today).ToList();
+
+            var folioTodayTotal = todayFolio.Sum(folioNetSigned);
+            var folioTodayCash = todayFolio.Where(fp => fp.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(folioNetSigned);
+            var folioTodayCard = todayFolio.Where(fp => fp.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || fp.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase)).Sum(folioNetSigned);
+
+            var legacyTodayTotal = todayLegacy.Sum(b => (decimal)b.TotalPrice);
+            var legacyTodayCash = todayLegacy.Where(b => b.PaymentMethod != null && b.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(b => (decimal)b.TotalPrice);
+            var legacyTodayCard = todayLegacy.Where(b => b.PaymentMethod != null && (b.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || b.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase))).Sum(b => (decimal)b.TotalPrice);
+
+            var ordersCollectedToday = todayPaidOrders.Sum(o => o.TotalAmount);
+            var ordersCashTotal = todayPaidOrders.Where(o => o.PaymentMethod != null && o.PaymentMethod.Contains("Cash", StringComparison.OrdinalIgnoreCase)).Sum(o => o.TotalAmount);
+            var ordersCardTotal = todayPaidOrders.Where(o => o.PaymentMethod != null && (o.PaymentMethod.Contains("Card", StringComparison.OrdinalIgnoreCase) || o.PaymentMethod.Contains("SSLCommerz", StringComparison.OrdinalIgnoreCase))).Sum(o => o.TotalAmount);
+
+            var totalCollectedToday = folioTodayTotal + legacyTodayTotal + ordersCollectedToday;
+            var cashTotal = folioTodayCash + legacyTodayCash + ordersCashTotal;
+            var cardTotal = folioTodayCard + legacyTodayCard + ordersCardTotal;
             var otherTotal = totalCollectedToday - cashTotal - cardTotal;
 
-            var pendingDbFolios = await _dbContext.Bookings
+            var activeBookingsWithFolio = await _dbContext.Bookings
                 .AsNoTracking()
                 .Include(b => b.Room)
-                .Where(b => !b.PaidAt.HasValue && b.Status != BookingStatus.Cancelled)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
+                .Where(b => b.Status != BookingStatus.Cancelled && b.Status != BookingStatus.NoShow)
                 .OrderByDescending(b => b.CreatedAt)
-                .Take(20)
+                .Take(100)
                 .ToListAsync(cancellationToken);
 
-            var pendingFolios = pendingDbFolios.Select(b => new
+            var pendingFolios = activeBookingsWithFolio
+                .Select(b =>
+                {
+                    var dtoItem = MapToBookingResponse(b);
+                    return new
+                    {
+                        b.Id,
+                        ConfirmationNumber = dtoItem.ConfirmationNumber,
+                        b.GuestName,
+                        b.GuestPhone,
+                        b.GuestEmail,
+                        RoomNumber = b.Room != null ? b.Room.RoomNumber : 0,
+                        RoomCategory = b.Room != null ? b.Room.Category : "",
+                        TotalPrice = dtoItem.TotalPrice,
+                        AmountPaid = dtoItem.AmountPaid,
+                        BalanceDue = dtoItem.BalanceDue,
+                        b.CheckInDate,
+                        b.CheckOutDate,
+                        Status = b.Status.ToString(),
+                        b.BookingSource
+                    };
+                })
+                .Where(f => f.BalanceDue > 0m)
+                .Take(30)
+                .ToList();
+
+            var folioTxns = folioPayments.Select(fp => new
             {
-                b.Id,
-                ConfirmationNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}",
-                b.GuestName,
-                b.GuestPhone,
-                RoomNumber = b.Room != null ? b.Room.RoomNumber : 0,
-                RoomCategory = b.Room != null ? b.Room.Category : "",
-                b.TotalPrice,
-                b.CheckInDate,
-                b.CheckOutDate,
-                Status = b.Status.ToString()
+                Id = fp.Id,
+                BookingId = fp.BookingId,
+                ConfirmationNumber = $"VEL-{fp.BookingId.ToString()[..8].ToUpperInvariant()}",
+                TransactionId = fp.ReferenceNumber ?? ("FP-" + fp.Id.ToString()[..8].ToUpperInvariant()),
+                GuestName = fp.Booking?.GuestName ?? "Guest",
+                GuestPhone = fp.Booking?.GuestPhone ?? "",
+                RoomNumber = fp.Booking?.Room?.RoomNumber ?? 0,
+                RoomCategory = fp.Booking?.Room?.Category ?? "Room Stay",
+                Amount = string.Equals(fp.TransactionType, "Refund", StringComparison.OrdinalIgnoreCase) ? -fp.Amount : fp.Amount,
+                TransactionType = fp.TransactionType,
+                PaymentMethod = fp.PaymentMethod,
+                PaidAt = (DateTime?)fp.PaidAt,
+                Status = string.Equals(fp.TransactionType, "Refund", StringComparison.OrdinalIgnoreCase) ? "Refunded" : "Settled"
             }).ToList();
 
-            var bookingTxns = paidBookings.Select(b => new
+            var legacyTxns = legacyPaidBookings.Select(b => new
             {
                 Id = b.Id,
+                BookingId = b.Id,
                 ConfirmationNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}",
                 TransactionId = b.TransactionId ?? ("TXN-" + b.Id.ToString()[..8].ToUpperInvariant()),
                 GuestName = b.GuestName,
@@ -1295,6 +1540,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 RoomNumber = b.Room != null ? b.Room.RoomNumber : 0,
                 RoomCategory = b.Room != null ? b.Room.Category : "Room Stay",
                 Amount = (decimal)b.TotalPrice,
+                TransactionType = "Payment",
                 PaymentMethod = b.PaymentMethod ?? "Cash",
                 PaidAt = b.PaidAt,
                 Status = "Settled"
@@ -1303,6 +1549,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var diningTxns = paidRoomOrders.Select(o => new
             {
                 Id = o.Id,
+                BookingId = o.BookingId ?? o.Id,
                 ConfirmationNumber = o.OrderNumber,
                 TransactionId = $"TXN-{o.OrderNumber}",
                 GuestName = o.Booking != null ? o.Booking.GuestName : "In-Room Dining Guest",
@@ -1310,14 +1557,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 RoomNumber = 0,
                 RoomCategory = $"Dining / {o.OrderCategory} ({o.Destination})",
                 Amount = o.TotalAmount,
+                TransactionType = "Payment",
                 PaymentMethod = string.IsNullOrWhiteSpace(o.PaymentMethod) ? "Cash" : o.PaymentMethod,
                 PaidAt = (DateTime?)(o.DeliveredAt ?? o.OrderTime),
                 Status = "Settled"
             }).ToList();
 
-            var transactions = bookingTxns.Concat(diningTxns)
+            var transactions = folioTxns
+                .Concat(legacyTxns)
+                .Concat(diningTxns)
                 .OrderByDescending(t => t.PaidAt)
-                .Take(70)
+                .Take(100)
                 .ToList();
 
             return Ok(new
@@ -1328,7 +1578,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     cashTotal,
                     cardTotal,
                     otherTotal,
-                    transactionsCount = todayPaid.Count + todayPaidOrders.Count
+                    transactionsCount = todayFolio.Count + todayLegacy.Count + todayPaidOrders.Count
                 },
                 transactions,
                 pendingFolios
@@ -1352,6 +1602,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .AsNoTracking()
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .Where(b => b.UserId == user.Id)
                 .OrderByDescending(b => b.CreatedAt)
                 .ToListAsync(cancellationToken);
@@ -1372,6 +1624,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .AsNoTracking()
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == id, cancellationToken);
 
             if (booking is null)
@@ -1385,7 +1639,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Unauthorized();
             }
 
-            var isAdmin = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Staff);
+            var isAdmin = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.FrontDeskManager) || User.IsInRole(Roles.FinanceManager);
             if (!isAdmin && booking.UserId != user.Id)
             {
                 return Forbid();
@@ -1395,7 +1649,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         // =========================================================
-        // RETRY / RESUME PAYMENT FOR PENDING BOOKING
+        // RETRY / RESUME PAYMENT FOR PENDING OR PAY-LATER BOOKING
         // =========================================================
         [HttpPost("{id:guid}/pay")]
         public async Task<ActionResult<BookingInitiateResponseDto>> ResumePayment(
@@ -1410,6 +1664,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == id && b.UserId == user.Id, cancellationToken);
 
             if (booking is null)
@@ -1417,9 +1673,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = "Booking not found." });
             }
 
-            if (booking.Status == BookingStatus.Confirmed)
+            var mapped = MapToBookingResponse(booking);
+            if (string.Equals(mapped.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase) && mapped.BalanceDue <= 0m)
             {
-                return BadRequest(new { message = "This booking has already been paid and confirmed." });
+                return BadRequest(new { message = "This booking has already been paid in full." });
             }
 
             if (booking.Status == BookingStatus.Cancelled)
@@ -1429,27 +1686,35 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var now = DateTime.UtcNow;
 
-            // Check if room has an overlap conflict with another confirmed booking
-            var hasConflict = await _dbContext.Bookings.AnyAsync(b =>
-                b.Id != booking.Id &&
-                b.RoomId == booking.RoomId &&
-                booking.CheckInDate < b.CheckOutDate &&
-                booking.CheckOutDate > b.CheckInDate &&
-                (
-                    b.Status == BookingStatus.Confirmed ||
-                    (b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > now)
-                ), cancellationToken);
-
-            if (hasConflict)
+            if (booking.Status == BookingStatus.PendingPayment)
             {
-                booking.Status = BookingStatus.Cancelled;
-                await _dbContext.SaveChangesAsync(cancellationToken);
-                return Conflict(new { message = "The room is no longer available for these dates. Please choose different dates." });
+                // Check if room has an overlap conflict with another confirmed booking
+                var hasConflict = await _dbContext.Bookings.AnyAsync(b =>
+                    b.Id != booking.Id &&
+                    b.RoomId == booking.RoomId &&
+                    booking.CheckInDate < b.CheckOutDate &&
+                    booking.CheckOutDate > b.CheckInDate &&
+                    (
+                        b.Status == BookingStatus.Confirmed ||
+                        b.Status == BookingStatus.CheckedIn ||
+                        (b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > now)
+                    ), cancellationToken);
+
+                if (hasConflict)
+                {
+                    booking.Status = BookingStatus.Cancelled;
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                    return Conflict(new { message = "The room is no longer available for these dates. Please choose different dates." });
+                }
+
+                booking.PaymentExpiresAt = DateTime.UtcNow.AddMinutes(15);
             }
 
-            // Extend hold for 15 minutes from now
-            booking.PaymentExpiresAt = DateTime.UtcNow.AddMinutes(15);
-            booking.Status = BookingStatus.PendingPayment;
+            booking.PaymentMethod = "SSLCommerz";
+            if (string.IsNullOrWhiteSpace(booking.TransactionId))
+            {
+                booking.TransactionId = Guid.NewGuid().ToString("N");
+            }
             booking.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
 
@@ -1621,7 +1886,24 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var nights = Math.Max(1, b.CheckOutDate.DayNumber - b.CheckInDate.DayNumber);
             var firstImage = b.Room?.Images?.FirstOrDefault()?.ImageUrl;
             var confNumber = $"VEL-{b.Id.ToString()[..8].ToUpperInvariant()}";
-            var isPaid = b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn || b.Status == BookingStatus.Completed || b.PaidAt.HasValue;
+
+            var extraCharges = b.FolioCharges?.Sum(c => c.Amount) ?? 0m;
+            var totalCharges = Math.Max(0m, (decimal)b.TotalPrice - b.DiscountAmount + b.TaxAmount + extraCharges);
+
+            var folioPaymentsSum = b.FolioPayments?.Where(p => !string.Equals(p.TransactionType, "Refund", StringComparison.OrdinalIgnoreCase)).Sum(p => p.Amount) ?? 0m;
+            var folioRefundsSum = b.FolioPayments?.Where(p => string.Equals(p.TransactionType, "Refund", StringComparison.OrdinalIgnoreCase)).Sum(p => p.Amount) ?? 0m;
+            var netPaid = folioPaymentsSum - folioRefundsSum;
+
+            // Legacy reservations created prior to FolioPayment table have PaidAt set with zero FolioPayment rows
+            var isLegacyWebsiteConfirmed = string.Equals(b.BookingSource, "Website", StringComparison.OrdinalIgnoreCase) &&
+                                           (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn || b.Status == BookingStatus.Completed);
+            if ((b.PaidAt.HasValue || isLegacyWebsiteConfirmed) && (b.FolioPayments is null || b.FolioPayments.Count == 0))
+            {
+                netPaid = totalCharges;
+            }
+
+            var balanceDue = Math.Max(0m, totalCharges - netPaid);
+            var isPaid = (balanceDue <= 0m && (b.PaidAt.HasValue || netPaid > 0m || isLegacyWebsiteConfirmed));
 
             return new BookingResponseDto
             {
@@ -1661,6 +1943,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 PaymentStatus = isPaid ? "Paid" : "Pending",
                 TransactionId = b.TransactionId,
                 PaidAt = b.PaidAt,
+                BookingSource = b.BookingSource,
+                AmountPaid = netPaid,
+                BalanceDue = balanceDue,
                 CreatedAt = b.CreatedAt,
                 UpdatedAt = b.UpdatedAt
             };
