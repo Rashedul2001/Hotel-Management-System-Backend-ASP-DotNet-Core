@@ -1,9 +1,11 @@
 using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Hubs;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hotel_Management_System_Backend_dotNet.Controllers;
@@ -14,11 +16,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 public class SettingsController(
     ApplicationDbContext context,
     ICloudinaryService cloudinaryService,
-    IAuditService auditService) : ControllerBase
+    IAuditService auditService,
+    IHubContext<DashboardHub> hubContext) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
     private readonly IAuditService _auditService = auditService;
+    private readonly IHubContext<DashboardHub> _hubContext = hubContext;
 
     private const string DefaultHeroImageUrl =
         "https://images.unsplash.com/photo-1600607687920-4e2a09cf159d?auto=format&fit=crop&w=2200&q=90";
@@ -348,6 +352,253 @@ public class SettingsController(
             details: $"Updated hotel basic profile and settings (Name: {req.HotelName}, Phone: {req.Phone})"
         );
 
+        await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync(
+            "DashboardUpdated",
+            new { type = "hotel_settings", timestamp = DateTime.UtcNow },
+            cancellationToken);
+
         return Ok(new { message = "Hotel information updated successfully." });
+    }
+
+    private const string ConfirmationPrintTemplateSettingKey = "Booking_ConfirmationPrintTemplate";
+
+    private static readonly System.Text.Json.JsonSerializerOptions TemplateJsonOptions = new()
+    {
+        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private static readonly HashSet<string> AllowedTemplateLayouts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "editorial",
+        "compact",
+        "executive"
+    };
+
+    private static readonly HashSet<string> AllowedTemplateAccents = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "slate",
+        "emerald",
+        "amber"
+    };
+
+    public class ConfirmationPrintTemplateDto
+    {
+        public string LayoutStyle { get; set; } = "editorial";
+        public string DocumentTitle { get; set; } = "Official Reservation Confirmation";
+        public string HeaderSubnote { get; set; } = "";
+        public string AccentTone { get; set; } = "slate";
+        public string FooterMessage { get; set; } =
+            "Thank you for choosing Hotel Velora. Please present a valid government photo ID (NID or Passport) during check-in.";
+        public bool ShowHotelContact { get; set; } = true;
+        public bool ShowGuestNid { get; set; } = true;
+        public bool ShowPriceBreakdown { get; set; } = true;
+        public bool ShowSpecialRequests { get; set; } = true;
+        public bool ShowCancellationPolicy { get; set; } = true;
+    }
+
+    private static ConfirmationPrintTemplateDto CreateDefaultPrintTemplate() => new();
+
+    private static bool TryNormalizePrintTemplate(
+        ConfirmationPrintTemplateDto input,
+        out ConfirmationPrintTemplateDto normalized,
+        out string? errorMessage)
+    {
+        normalized = new ConfirmationPrintTemplateDto();
+        errorMessage = null;
+
+        var layout = (input.LayoutStyle ?? string.Empty).Trim().ToLowerInvariant();
+        if (!AllowedTemplateLayouts.Contains(layout))
+        {
+            errorMessage = "LayoutStyle must be one of: editorial, compact, executive.";
+            return false;
+        }
+
+        var accent = (input.AccentTone ?? string.Empty).Trim().ToLowerInvariant();
+        if (!AllowedTemplateAccents.Contains(accent))
+        {
+            errorMessage = "AccentTone must be one of: slate, emerald, amber.";
+            return false;
+        }
+
+        var title = (input.DocumentTitle ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            errorMessage = "DocumentTitle is required.";
+            return false;
+        }
+
+        if (title.Length > 120)
+        {
+            errorMessage = "DocumentTitle cannot exceed 120 characters.";
+            return false;
+        }
+
+        var subnote = (input.HeaderSubnote ?? string.Empty).Trim();
+        if (subnote.Length > 180)
+        {
+            errorMessage = "HeaderSubnote cannot exceed 180 characters.";
+            return false;
+        }
+
+        var footer = (input.FooterMessage ?? string.Empty).Trim();
+        if (footer.Length > 500)
+        {
+            errorMessage = "FooterMessage cannot exceed 500 characters.";
+            return false;
+        }
+
+        normalized = new ConfirmationPrintTemplateDto
+        {
+            LayoutStyle = layout,
+            DocumentTitle = title,
+            HeaderSubnote = subnote,
+            AccentTone = accent,
+            FooterMessage = footer,
+            ShowHotelContact = input.ShowHotelContact,
+            ShowGuestNid = input.ShowGuestNid,
+            ShowPriceBreakdown = input.ShowPriceBreakdown,
+            ShowSpecialRequests = input.ShowSpecialRequests,
+            ShowCancellationPolicy = input.ShowCancellationPolicy
+        };
+        return true;
+    }
+
+    private static object BuildPrintTemplatePayload(
+        ConfirmationPrintTemplateDto template,
+        bool isCustomized,
+        DateTime? updatedAt,
+        string? message = null) => new
+    {
+        layoutStyle = template.LayoutStyle,
+        documentTitle = template.DocumentTitle,
+        headerSubnote = template.HeaderSubnote,
+        accentTone = template.AccentTone,
+        footerMessage = template.FooterMessage,
+        showHotelContact = template.ShowHotelContact,
+        showGuestNid = template.ShowGuestNid,
+        showPriceBreakdown = template.ShowPriceBreakdown,
+        showSpecialRequests = template.ShowSpecialRequests,
+        showCancellationPolicy = template.ShowCancellationPolicy,
+        isCustomized,
+        updatedAt,
+        message
+    };
+
+    [HttpGet("confirmation-template")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetConfirmationPrintTemplate(CancellationToken cancellationToken)
+    {
+        var setting = await _context.SystemSettings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Key == ConfirmationPrintTemplateSettingKey, cancellationToken);
+
+        if (setting is null || string.IsNullOrWhiteSpace(setting.Value))
+        {
+            return Ok(BuildPrintTemplatePayload(CreateDefaultPrintTemplate(), isCustomized: false, updatedAt: null));
+        }
+
+        try
+        {
+            var parsed = System.Text.Json.JsonSerializer.Deserialize<ConfirmationPrintTemplateDto>(
+                setting.Value,
+                TemplateJsonOptions);
+
+            if (parsed is not null && TryNormalizePrintTemplate(parsed, out var normalized, out _))
+            {
+                return Ok(BuildPrintTemplatePayload(normalized, isCustomized: true, updatedAt: setting.UpdatedAt));
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Fallback cleanly to default template if stored JSON was corrupted
+        }
+
+        return Ok(BuildPrintTemplatePayload(CreateDefaultPrintTemplate(), isCustomized: false, updatedAt: setting.UpdatedAt));
+    }
+
+    [HttpPut("confirmation-template")]
+    [Authorize(Policy = "AdminOnly")]
+    public async Task<IActionResult> UpdateConfirmationPrintTemplate(
+        [FromBody] ConfirmationPrintTemplateDto? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null)
+        {
+            return BadRequest(new { message = "Template configuration payload is required." });
+        }
+
+        if (!TryNormalizePrintTemplate(request, out var normalized, out var errorMessage))
+        {
+            return BadRequest(new { message = errorMessage ?? "Invalid confirmation print template configuration." });
+        }
+
+        var json = System.Text.Json.JsonSerializer.Serialize(normalized, TemplateJsonOptions);
+        var now = DateTime.UtcNow;
+
+        var existing = await _context.SystemSettings
+            .FirstOrDefaultAsync(s => s.Key == ConfirmationPrintTemplateSettingKey, cancellationToken);
+
+        if (existing is null)
+        {
+            _context.SystemSettings.Add(new SystemSetting
+            {
+                Key = ConfirmationPrintTemplateSettingKey,
+                Value = json,
+                UpdatedAt = now
+            });
+        }
+        else
+        {
+            existing.Value = json;
+            existing.UpdatedAt = now;
+        }
+
+        await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "UpdateConfirmationPrintTemplate",
+            category: "SystemSettings",
+            entityName: "SystemSetting",
+            entityId: ConfirmationPrintTemplateSettingKey,
+            details: $"Updated booking confirmation print template (Layout: {normalized.LayoutStyle}, Accent: {normalized.AccentTone})",
+            newValues: normalized
+        );
+
+        return Ok(BuildPrintTemplatePayload(
+            normalized,
+            isCustomized: true,
+            updatedAt: now,
+            message: "Confirmation print template updated successfully."
+        ));
+    }
+
+    [HttpDelete("confirmation-template")]
+    [Authorize(Policy = "AdminOnly")]
+    public async Task<IActionResult> ResetConfirmationPrintTemplate(CancellationToken cancellationToken)
+    {
+        var existing = await _context.SystemSettings
+            .FirstOrDefaultAsync(s => s.Key == ConfirmationPrintTemplateSettingKey, cancellationToken);
+
+        if (existing is not null)
+        {
+            _context.SystemSettings.Remove(existing);
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+
+        await _auditService.LogAsync(
+            action: "ResetConfirmationPrintTemplate",
+            category: "SystemSettings",
+            entityName: "SystemSetting",
+            entityId: ConfirmationPrintTemplateSettingKey,
+            details: "Reset booking confirmation print template to default configuration."
+        );
+
+        return Ok(BuildPrintTemplatePayload(
+            CreateDefaultPrintTemplate(),
+            isCustomized: false,
+            updatedAt: null,
+            message: "Confirmation print template reset to default."
+        ));
     }
 }

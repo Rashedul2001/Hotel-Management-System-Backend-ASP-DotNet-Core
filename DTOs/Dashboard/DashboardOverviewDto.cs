@@ -16,7 +16,9 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
         public string PeriodTitlePrefix { get; set; } = "Today's";
         public string ComparisonPeriodLabel { get; set; } = "vs yesterday";
         public string PeriodSubtitle { get; set; } = string.Empty;
+        public string HotelAddress { get; set; } = string.Empty;
 
+        public HotelWeatherDto? Weather { get; set; }
         public UserContextDto UserContext { get; set; } = new();
         public HotelOverviewKpisDto Kpis { get; set; } = new();
         public List<RoomStatusDistributionDto> RoomStatuses { get; set; } = [];
@@ -25,6 +27,8 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
         public List<UpcomingReservationDto> UpcomingReservations { get; set; } = [];
         public FinancialOverviewDto? Financials { get; set; }
         public DepartmentOverviewsDto Departments { get; set; } = new();
+        public ExecutivePulseDto Executive { get; set; } = new();
+        public SystemGovernanceDto? Governance { get; set; }
         public List<RecentActivityItemDto> RecentActivities { get; set; } = [];
         public List<PendingActionAlertDto> PendingActions { get; set; } = [];
     }
@@ -154,13 +158,16 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
     public class FinancialOverviewDto
     {
         public bool CanAccess { get; set; }
+        public string PeriodLabel { get; set; } = "Today";
         public decimal TodaysRevenue { get; set; }
         public decimal MonthlyRevenue { get; set; }
         public decimal RoomRevenue { get; set; }
         public decimal ServiceRevenue { get; set; }
+        public decimal OtherIncome { get; set; }
         public decimal TotalPaymentsCollected { get; set; }
         public decimal OutstandingGuestBalances { get; set; }
         public decimal Refunds { get; set; }
+        public int RefundsCount { get; set; }
         public decimal Expenses { get; set; }
         public decimal NetOperatingProfit => TotalPaymentsCollected - Refunds - Expenses;
 
@@ -299,6 +306,95 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
         public string Department { get; set; } = string.Empty;
         public string ActionLabel { get; set; } = string.Empty;
         public string ActionHref { get; set; } = string.Empty;
+    }
+
+    public class HotelWeatherDto
+    {
+        public string LocationName { get; set; } = string.Empty;
+        public string ConfiguredAddress { get; set; } = string.Empty;
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public double CurrentTempC { get; set; }
+        public double FeelsLikeC { get; set; }
+        public int HumidityPercent { get; set; }
+        public double WindSpeedKmh { get; set; }
+        public int WeatherCode { get; set; }
+        public string Condition { get; set; } = "Clear";
+        public string WeatherKind { get; set; } = "clear";
+        public bool IsDay { get; set; } = true;
+        public string ChangeSummary { get; set; } = string.Empty;
+        public List<HourlyWeatherPointDto> UpcomingHours { get; set; } = [];
+        public List<DailyWeatherPointDto> DailyForecast { get; set; } = [];
+        public DateTime FetchedAtUtc { get; set; }
+    }
+
+    public class HourlyWeatherPointDto
+    {
+        public string TimeLabel { get; set; } = string.Empty;
+        public double TempC { get; set; }
+        public int WeatherCode { get; set; }
+        public string Condition { get; set; } = string.Empty;
+        public string WeatherKind { get; set; } = "clear";
+        public int PrecipitationProbability { get; set; }
+    }
+
+    public class DailyWeatherPointDto
+    {
+        public string DayLabel { get; set; } = string.Empty;
+        public string DateIso { get; set; } = string.Empty;
+        public double MinTempC { get; set; }
+        public double MaxTempC { get; set; }
+        public int WeatherCode { get; set; }
+        public string Condition { get; set; } = string.Empty;
+        public string WeatherKind { get; set; } = "clear";
+        public int PrecipitationProbabilityMax { get; set; }
+    }
+
+    public class ExecutivePulseDto
+    {
+        public int PendingFundRequestsCount { get; set; }
+        public decimal PendingFundRequestsAmount { get; set; }
+        public List<FundRequestSummaryDto> RecentPendingFundRequests { get; set; } = [];
+
+        public int UnreadInquiriesCount { get; set; }
+        public int TotalInquiriesInPeriod { get; set; }
+
+        public double AverageGuestRating { get; set; }
+        public int TotalReviewsCount { get; set; }
+        public int RecentLowRatingCount { get; set; }
+
+        public int TotalStaffCount { get; set; }
+        public int ActiveStaffCount { get; set; }
+        public int OnLeaveStaffCount { get; set; }
+        public int UnpaidPayrollCountThisMonth { get; set; }
+
+        public int ActiveOffersCount { get; set; }
+    }
+
+    public class FundRequestSummaryDto
+    {
+        public string Id { get; set; } = string.Empty;
+        public string RequestCode { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+        public string DepartmentName { get; set; } = string.Empty;
+        public string Category { get; set; } = string.Empty;
+        public decimal Amount { get; set; }
+        public string Status { get; set; } = "Pending";
+        public string CreatedAtLabel { get; set; } = string.Empty;
+    }
+
+    public class SystemGovernanceDto
+    {
+        public int ServerErrors24h { get; set; }
+        public int ServerWarnings24h { get; set; }
+        public int TotalClientErrors { get; set; }
+        public int UnhandledClientErrors24h { get; set; }
+        public int TotalUsersCount { get; set; }
+        public int PrivilegedUsersCount { get; set; }
+        public int LockedOutUsersCount { get; set; }
+        public int FailedLogins24h { get; set; }
+        public int SensitiveAuditCount24h { get; set; }
+        public List<RecentActivityItemDto> RecentSecurityEvents { get; set; } = [];
     }
 
     public class DashboardSearchResponseDto

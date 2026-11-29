@@ -73,6 +73,11 @@ builder.Services.Configure<SSLCommerzSettings>(
 );
 
 builder.Services.AddHttpClient<ISSLCommerzService, SSLCommerzService>();
+builder.Services.AddHttpClient<IWeatherService, WeatherService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("HotelVeloraPMS/1.0");
+});
 builder.Services.AddHostedService<BookingExpirationWorker>();
 builder.Services.AddHostedService<ReviewReminderWorker>();
 builder.Services.AddHostedService<SystemLogWriterWorker>();
