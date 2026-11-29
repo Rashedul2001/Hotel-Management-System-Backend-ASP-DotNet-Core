@@ -17,10 +17,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
         // =========================================================
         // GET /api/dashboard/overview
-        // Returns the aggregated hotel PMS command center overview
-        // Respects authenticated user's role and departmental scope
+        // Main PMS Overview Dashboard is strictly restricted to SuperAdmin & Admin
         // =========================================================
         [HttpGet("overview")]
+        [Authorize(Policy = "AdminOnly")]
         public async Task<ActionResult<DashboardOverviewResponseDto>> GetOverview(
             [FromQuery] string? period,
             CancellationToken cancellationToken)

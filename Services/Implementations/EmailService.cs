@@ -2,6 +2,7 @@ using System.Net;
 using MailKit.Net.Smtp;
 using MailKit.Security;
 using MimeKit;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data.Configurations;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.Extensions.Options;
@@ -417,8 +418,8 @@ public sealed class EmailService : IEmailService
       <td style=""padding:7px 0;text-align:right;font-weight:600;color:#0f172a;"">{Encode(headline)}</td>
     </tr>
     <tr>
-      <td style=""padding:7px 0;color:#64748b;border-top:1px solid #e2e8f0;"">Date &amp; Time (UTC)</td>
-      <td style=""padding:7px 0;text-align:right;font-family:monospace;color:#0f172a;border-top:1px solid #e2e8f0;"">{alert.OccurredAtUtc:yyyy-MM-dd HH:mm:ss} UTC</td>
+      <td style=""padding:7px 0;color:#64748b;border-top:1px solid #e2e8f0;"">Date &amp; Time (BDT)</td>
+      <td style=""padding:7px 0;text-align:right;font-family:monospace;color:#0f172a;border-top:1px solid #e2e8f0;"">{BdTimeHelper.FormatBdDateTime(alert.OccurredAtUtc)}</td>
     </tr>
     {extraEmailRows}
   </table>

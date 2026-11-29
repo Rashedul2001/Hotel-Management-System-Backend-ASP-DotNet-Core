@@ -252,6 +252,9 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("GuestNidNumber")
+                        .HasColumnType("text");
+
                     b.Property<string>("GuestPhone")
                         .IsRequired()
                         .HasColumnType("text");

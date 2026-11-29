@@ -83,16 +83,6 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     NotificationCategory.BookingUpdates,
                     saveToDatabase: true);
             }
-
-            await _notificationDispatcher.DispatchToStaffAsync(
-                new NotificationDispatchRequest(
-                    Title: $"New Confirmed Booking: {confNumber}",
-                    Message: $"{booking.GuestName} confirmed {booking.Room?.Name ?? "Room"} for ৳{booking.TotalPrice:N0} ({booking.CheckInDate:MMM d} – {booking.CheckOutDate:MMM d}).",
-                    Type: "booking",
-                    Link: "/pms/reservations"
-                ),
-                targetRole: Roles.FrontDeskManager,
-                saveToDatabase: true);
         }
 
         private async Task RecordBookingFinancePaymentAsync(Booking booking, string paymentMethod, string referenceId)

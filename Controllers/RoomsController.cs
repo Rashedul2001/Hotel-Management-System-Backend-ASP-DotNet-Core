@@ -28,6 +28,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 		private readonly IHubContext<DashboardHub> _hubContext = hubContext;
 
 		private const long MaxRoomImageSize = 10 * 1024 * 1024;
+		private const int MaxRoomImages = 3;
 
 		private static readonly HashSet<string> AllowedImageTypes =
 		[
@@ -601,6 +602,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return BadRequest(new { message = "Some amenities were not found.", missingAmenityIds = missingIds });
 			}
 
+			if (dto.Images.Count > MaxRoomImages)
+			{
+				return BadRequest(new { message = $"You can upload up to {MaxRoomImages} photos per room." });
+			}
+
 			var uploadedImages = new List<CloudinaryUploadResult>();
 
 			try
@@ -792,6 +798,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return BadRequest(new { message = "Some room images were not found.", missingImageIds = invalidImageIds });
 			}
 
+			if (retainedImageIds.Count + dto.Images.Count > MaxRoomImages)
+			{
+				return BadRequest(new { message = $"A room can have at most {MaxRoomImages} photos." });
+			}
+
 			foreach (var file in dto.Images)
 			{
 				if (file is null || file.Length == 0)
@@ -808,6 +819,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				{
 					return BadRequest(new { message = "Only JPEG, PNG, and WebP images are allowed." });
 				}
+			}
+
+			if (retainedImageIds.Count + dto.Images.Count > MaxRoomImages)
+			{
+				return BadRequest(new { message = $"A room can have at most {MaxRoomImages} photos." });
 			}
 
 			var uploadedImages = new List<CloudinaryUploadResult>();
@@ -1264,6 +1280,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			if (room is null)
 			{
 				return NotFound(new { message = "Room not found." });
+			}
+
+			var currentImageCount = await _context.RoomImages.CountAsync(i => i.RoomId == roomId, cancellationToken);
+			if (currentImageCount >= MaxRoomImages)
+			{
+				return BadRequest(new { message = $"A room can have at most {MaxRoomImages} photos." });
 			}
 
 			await using var stream = file.OpenReadStream();

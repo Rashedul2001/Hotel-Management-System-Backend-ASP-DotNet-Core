@@ -8,8 +8,10 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
         public int GuestsCount { get; set; } = 1;
 
         public bool BookingForSomeoneElse { get; set; }
+        public string? GuestFullName { get; set; }
         public string? GuestFirstName { get; set; }
         public string? GuestLastName { get; set; }
+        public string? GuestNidNumber { get; set; }
         public string? GuestEmail { get; set; }
         public string? GuestPhone { get; set; }
 
@@ -40,6 +42,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
 
         public bool IsBookingForSomeoneElse { get; set; }
         public string GuestName { get; set; } = string.Empty;
+        public string? GuestNidNumber { get; set; }
         public string GuestEmail { get; set; } = string.Empty;
         public string GuestPhone { get; set; } = string.Empty;
         public string? SpecialRequests { get; set; }
@@ -64,6 +67,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
         public DateOnly CheckOutDate { get; set; }
         public int GuestsCount { get; set; } = 1;
         public string GuestName { get; set; } = string.Empty;
+        public string? GuestNidNumber { get; set; }
         public string GuestEmail { get; set; } = string.Empty;
         public string GuestPhone { get; set; } = string.Empty;
         public string? SpecialRequests { get; set; }
@@ -91,6 +95,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
     public class UpdateBookingDetailsRequestDto
     {
         public string? GuestName { get; set; }
+        public string? GuestNidNumber { get; set; }
         public string? GuestEmail { get; set; }
         public string? GuestPhone { get; set; }
         public string? SpecialRequests { get; set; }

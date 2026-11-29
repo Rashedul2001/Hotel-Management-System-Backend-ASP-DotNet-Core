@@ -553,6 +553,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 );
 
                 await UpdateLastLoginAsync(user.Id);
+                await LogExternalLoginSuccessAsync(user, provider, "Existing linked external login");
 
                 return RedirectToFrontend();
             }
@@ -660,6 +661,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 );
 
                 await UpdateLastLoginAsync(user.Id);
+                await LogExternalLoginSuccessAsync(user, provider, "Auto-linked and signed in via email match");
 
                 return RedirectToFrontend();
             }
@@ -755,6 +757,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             );
 
             await UpdateLastLoginAsync(user.Id);
+            await LogExternalLoginSuccessAsync(user, provider, "Created and signed in new Guest account");
 
             return RedirectToFrontend();
         }
@@ -1103,6 +1106,23 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 ?? "http://localhost:3000";
 
             return baseUrl.TrimEnd('/');
+        }
+
+        private async Task LogExternalLoginSuccessAsync(
+            ApplicationUser user,
+            string provider,
+            string contextNote)
+        {
+            await _auditService.LogAsync(
+                action: "ExternalLoginSuccess",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"User '{user.FullName}' signed in with {provider} ({contextNote})",
+                actorEmail: user.Email,
+                actorName: user.FullName,
+                actorId: user.Id
+            );
         }
 
         private async Task UpdateLastLoginAsync(string userId)

@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Dashboard;
 using Hotel_Management_System_Backend_dotNet.Entities;
@@ -560,7 +561,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     Location = m.Location,
                     Severity = m.Severity,
                     Status = m.Status,
-                    ReportedAt = m.ReportedAt.ToString("MMM dd, HH:mm"),
+                    ReportedAt = BdTimeHelper.FormatBdShortDateTime(m.ReportedAt),
                     AssignedTechnician = m.AssignedTechnician
                 })
                 .ToList();
@@ -585,7 +586,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     TotalAmount = o.TotalAmount,
                     Status = o.Status,
                     PaymentStatus = o.PaymentStatus,
-                    OrderTime = o.OrderTime.ToString("HH:mm")
+                    OrderTime = BdTimeHelper.FormatBdTime(o.OrderTime)
                 })
                 .ToList();
 

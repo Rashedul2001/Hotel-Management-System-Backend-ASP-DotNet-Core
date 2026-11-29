@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
@@ -647,7 +648,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                             Priority = "Normal",
                             Status = "Pending",
                             AssignedAttendant = "Housekeeping Staff",
-                            DueTime = DateTime.UtcNow.AddHours(2).ToString("HH:mm"),
+                            DueTime = BdTimeHelper.FormatFutureBdTime(TimeSpan.FromHours(2)),
                             CreatedAt = DateTime.UtcNow
                         });
                     }

@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
@@ -306,7 +307,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var priority = !string.IsNullOrWhiteSpace(dto.Priority) ? dto.Priority.Trim() : "Normal";
             var attendant = !string.IsNullOrWhiteSpace(dto.AssignedAttendant) ? dto.AssignedAttendant.Trim() : "Housekeeping Staff";
-            var dueTime = !string.IsNullOrWhiteSpace(dto.DueTime) ? dto.DueTime.Trim() : DateTime.UtcNow.AddHours(2).ToString("HH:mm");
+            var dueTime = !string.IsNullOrWhiteSpace(dto.DueTime)
+                ? BdTimeHelper.NormalizeToBdAmPm(dto.DueTime)
+                : BdTimeHelper.FormatFutureBdTime(TimeSpan.FromHours(2));
 
             ApplicationUser? assignee = null;
             if (!string.IsNullOrWhiteSpace(dto.AssignedUserId))
@@ -970,7 +973,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             else
             {
                 // Create Housekeeping / Amenity task
-                var dueTime = DateTime.UtcNow.AddMinutes(isUrgent ? 30 : 60).ToString("HH:mm");
+                var dueTime = BdTimeHelper.FormatFutureBdTime(TimeSpan.FromMinutes(isUrgent ? 30 : 60));
                 var task = new HousekeepingTask
                 {
                     RoomId = room.Id,

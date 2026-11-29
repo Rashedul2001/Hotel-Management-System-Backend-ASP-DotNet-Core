@@ -1,4 +1,5 @@
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Booking;
 using Hotel_Management_System_Backend_dotNet.Entities;
@@ -269,13 +270,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             string guestName;
             string guestEmail;
             string guestPhone;
+            string guestNidNumber;
+
+            var combinedName = !string.IsNullOrWhiteSpace(dto.GuestFullName)
+                ? dto.GuestFullName.Trim()
+                : $"{dto.GuestFirstName ?? ""} {dto.GuestLastName ?? ""}".Trim();
 
             if (dto.BookingForSomeoneElse)
             {
-                var combinedName = $"{dto.GuestFirstName ?? ""} {dto.GuestLastName ?? ""}".Trim();
                 if (string.IsNullOrWhiteSpace(combinedName))
                 {
-                    return BadRequest(new { message = "Guest name is required when booking for someone else." });
+                    return BadRequest(new { message = "Guest full name is required when booking for someone else." });
+                }
+
+                if (string.IsNullOrWhiteSpace(dto.GuestNidNumber))
+                {
+                    return BadRequest(new { message = "Guest NID number is required when booking for someone else." });
                 }
 
                 if (string.IsNullOrWhiteSpace(dto.GuestEmail) || !dto.GuestEmail.Contains('@'))
@@ -289,15 +299,19 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
 
                 guestName = combinedName;
+                guestNidNumber = dto.GuestNidNumber.Trim();
                 guestEmail = dto.GuestEmail.Trim();
                 guestPhone = dto.GuestPhone.Trim();
             }
             else
             {
-                var combinedName = $"{dto.GuestFirstName ?? ""} {dto.GuestLastName ?? ""}".Trim();
                 guestName = !string.IsNullOrWhiteSpace(combinedName)
                     ? combinedName
                     : (!string.IsNullOrWhiteSpace(profile?.PreferredName) ? profile.PreferredName : user.FullName);
+
+                guestNidNumber = !string.IsNullOrWhiteSpace(dto.GuestNidNumber)
+                    ? dto.GuestNidNumber.Trim()
+                    : (profile?.NationalId?.Trim() ?? string.Empty);
 
                 guestEmail = !string.IsNullOrWhiteSpace(dto.GuestEmail)
                     ? dto.GuestEmail.Trim()
@@ -309,7 +323,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
                 if (string.IsNullOrWhiteSpace(guestName))
                 {
-                    return BadRequest(new { message = "Guest name is required. Please update your profile or enter name." });
+                    return BadRequest(new { message = "Guest full name is required. Please update your profile or enter your full name." });
+                }
+
+                if (string.IsNullOrWhiteSpace(guestNidNumber))
+                {
+                    return BadRequest(new { message = "Guest NID number is required." });
                 }
 
                 if (string.IsNullOrWhiteSpace(guestEmail))
@@ -320,6 +339,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 if (string.IsNullOrWhiteSpace(guestPhone))
                 {
                     return BadRequest(new { message = "Guest phone number is required. Please enter a valid phone number." });
+                }
+
+                if (profile is not null && string.IsNullOrWhiteSpace(profile.NationalId))
+                {
+                    profile.NationalId = guestNidNumber;
+                    profile.UpdatedAt = DateTime.UtcNow;
                 }
             }
 
@@ -370,10 +395,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 PaymentExpiresAt = DateTime.UtcNow.AddMinutes(15), // 15-minute hold
                 IsBookingForSomeoneElse = dto.BookingForSomeoneElse,
                 GuestName = guestName,
+                GuestNidNumber = guestNidNumber,
                 GuestEmail = guestEmail,
                 GuestPhone = guestPhone,
                 SpecialRequests = dto.SpecialRequests?.Trim(),
-                ArrivalTime = dto.ArrivalTime?.Trim(),
+                ArrivalTime = string.IsNullOrWhiteSpace(dto.ArrivalTime)
+                    ? null
+                    : BdTimeHelper.NormalizeToBdAmPm(dto.ArrivalTime),
                 PaymentMethod = "SSLCommerz",
                 TransactionId = Guid.NewGuid().ToString("N"),
                 CreatedAt = DateTime.UtcNow,
@@ -711,12 +739,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var staffUser = await _userManager.GetUserAsync(User);
             var guestName = string.IsNullOrWhiteSpace(dto.GuestName) ? "Walk-in Guest" : dto.GuestName.Trim();
+            var guestNidNumber = string.IsNullOrWhiteSpace(dto.GuestNidNumber) ? null : dto.GuestNidNumber.Trim();
             var guestEmail = string.IsNullOrWhiteSpace(dto.GuestEmail) ? string.Empty : dto.GuestEmail.Trim();
             var guestPhone = string.IsNullOrWhiteSpace(dto.GuestPhone) ? "+880 1700-000000" : dto.GuestPhone.Trim();
             var bookingSource = string.IsNullOrWhiteSpace(dto.BookingSource) ? "WalkIn" : dto.BookingSource.Trim();
 
             string? assignedGuestUserId = null;
             string? createdTempPassword = null;
+            bool hasRealGuestAccount = false;
 
             var hasRealGuestEmail = !string.IsNullOrWhiteSpace(guestEmail) &&
                                     guestEmail.Contains('@') &&
@@ -728,6 +758,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 if (existingGuest is not null)
                 {
                     assignedGuestUserId = existingGuest.Id;
+                    hasRealGuestAccount = true;
                 }
                 else if (dto.CreateGuestAccount)
                 {
@@ -749,10 +780,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                         _dbContext.UserProfiles.Add(new UserProfile
                         {
                             UserId = newGuestUser.Id,
-                            PreferredName = guestName
+                            PreferredName = guestName,
+                            NationalId = guestNidNumber
                         });
                         assignedGuestUserId = newGuestUser.Id;
                         createdTempPassword = tempPassword;
+                        hasRealGuestAccount = true;
                     }
                     else
                     {
@@ -808,10 +841,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Status = initialStatus,
                 IsBookingForSomeoneElse = string.Equals(assignedGuestUserId, staffUser?.Id, StringComparison.Ordinal) && hasRealGuestEmail,
                 GuestName = guestName,
+                GuestNidNumber = guestNidNumber,
                 GuestEmail = guestEmail,
                 GuestPhone = guestPhone,
                 SpecialRequests = dto.SpecialRequests?.Trim(),
-                ArrivalTime = dto.ArrivalTime?.Trim() ?? "14:00",
+                ArrivalTime = BdTimeHelper.NormalizeToBdAmPm(dto.ArrivalTime, "2:00 PM"),
                 PaymentMethod = paymentMethod,
                 TransactionId = "FO-" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant(),
                 PaidAt = isPaidNow ? DateTime.UtcNow : null,
@@ -872,18 +906,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
-            await _notificationDispatcher.DispatchToStaffAsync(
-                new NotificationDispatchRequest(
-                    Title: $"Front Desk: New {initialStatus} Reservation",
-                    Message: $"Room #{room.RoomNumber} ({room.Category}) booked for {booking.GuestName} ({(isPaidNow ? "Paid" : "Pay Later")}) from {booking.CheckInDate} to {booking.CheckOutDate}.",
-                    Type: "booking",
-                    Link: "/pms/reservations"
-                ),
-                targetRole: Roles.FrontDeskManager,
-                saveToDatabase: true,
-                cancellationToken: cancellationToken);
-
-            await NotifyBookingConfirmedAsync(booking, cancellationToken);
+            if (hasRealGuestAccount)
+            {
+                await NotifyBookingConfirmedAsync(booking, cancellationToken);
+            }
 
             await _auditService.LogAsync(
                 action: "StaffCreateReservation",
@@ -1011,7 +1037,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                         Priority = "High",
                         Status = "Pending",
                         AssignedAttendant = "Housekeeping Staff",
-                        DueTime = DateTime.UtcNow.AddHours(2).ToString("HH:mm"),
+                        DueTime = BdTimeHelper.FormatFutureBdTime(TimeSpan.FromHours(2)),
                         CreatedAt = DateTime.UtcNow
                     });
                 }
@@ -1260,10 +1286,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             if (!string.IsNullOrWhiteSpace(dto.GuestName)) booking.GuestName = dto.GuestName.Trim();
+            if (dto.GuestNidNumber != null) booking.GuestNidNumber = string.IsNullOrWhiteSpace(dto.GuestNidNumber) ? null : dto.GuestNidNumber.Trim();
             if (!string.IsNullOrWhiteSpace(dto.GuestEmail)) booking.GuestEmail = dto.GuestEmail.Trim();
             if (!string.IsNullOrWhiteSpace(dto.GuestPhone)) booking.GuestPhone = dto.GuestPhone.Trim();
             if (dto.SpecialRequests != null) booking.SpecialRequests = dto.SpecialRequests.Trim();
-            if (dto.ArrivalTime != null) booking.ArrivalTime = dto.ArrivalTime.Trim();
+            if (dto.ArrivalTime != null) booking.ArrivalTime = BdTimeHelper.NormalizeToBdAmPm(dto.ArrivalTime, booking.ArrivalTime ?? "2:00 PM");
             if (dto.PaymentMethod != null) booking.PaymentMethod = dto.PaymentMethod.Trim();
             if (dto.GuestsCount.HasValue && dto.GuestsCount > 0) booking.GuestsCount = dto.GuestsCount.Value;
             if (dto.TotalPrice.HasValue && dto.TotalPrice > 0) booking.TotalPrice = dto.TotalPrice.Value;
@@ -1935,10 +1962,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 PaymentExpiresAt = b.PaymentExpiresAt,
                 IsBookingForSomeoneElse = b.IsBookingForSomeoneElse,
                 GuestName = b.GuestName,
+                GuestNidNumber = b.GuestNidNumber,
                 GuestEmail = b.GuestEmail,
                 GuestPhone = b.GuestPhone,
                 SpecialRequests = b.SpecialRequests,
-                ArrivalTime = b.ArrivalTime,
+                ArrivalTime = string.IsNullOrWhiteSpace(b.ArrivalTime)
+                    ? null
+                    : BdTimeHelper.NormalizeToBdAmPm(b.ArrivalTime, b.ArrivalTime),
                 PaymentMethod = b.PaymentMethod ?? "Pay at Hotel",
                 PaymentStatus = isPaid ? "Paid" : "Pending",
                 TransactionId = b.TransactionId,

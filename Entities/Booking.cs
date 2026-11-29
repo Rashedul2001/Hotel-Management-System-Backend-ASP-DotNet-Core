@@ -36,6 +36,7 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         // Guest details (booked for self or other person)
         public bool IsBookingForSomeoneElse { get; set; }
         public string GuestName { get; set; } = string.Empty;
+        public string? GuestNidNumber { get; set; }
         public string GuestEmail { get; set; } = string.Empty;
         public string GuestPhone { get; set; } = string.Empty;
         public string? SpecialRequests { get; set; }

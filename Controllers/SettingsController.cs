@@ -1,3 +1,4 @@
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
@@ -290,8 +291,8 @@ public class SettingsController(
             address = settings.GetValueOrDefault("Hotel_Address", "Sobujbag, Savar Bus Stand, Savar, Dhaka, Bangladesh"),
             phone = settings.GetValueOrDefault("Hotel_Phone", "+880 1700-000000"),
             email = settings.GetValueOrDefault("Hotel_Email", "concierge@hotelvelora.com"),
-            checkInTime = settings.GetValueOrDefault("Hotel_CheckInTime", "14:00"),
-            checkOutTime = settings.GetValueOrDefault("Hotel_CheckOutTime", "12:00"),
+            checkInTime = BdTimeHelper.NormalizeToBdAmPm(settings.GetValueOrDefault("Hotel_CheckInTime", "2:00 PM"), "2:00 PM"),
+            checkOutTime = BdTimeHelper.NormalizeToBdAmPm(settings.GetValueOrDefault("Hotel_CheckOutTime", "12:00 PM"), "12:00 PM"),
             currency = settings.GetValueOrDefault("Hotel_Currency", "BDT")
         });
     }
@@ -333,8 +334,8 @@ public class SettingsController(
         await SetSetting("Hotel_Address", req.Address);
         await SetSetting("Hotel_Phone", req.Phone);
         await SetSetting("Hotel_Email", req.Email);
-        await SetSetting("Hotel_CheckInTime", req.CheckInTime);
-        await SetSetting("Hotel_CheckOutTime", req.CheckOutTime);
+        await SetSetting("Hotel_CheckInTime", req.CheckInTime is null ? null : BdTimeHelper.NormalizeToBdAmPm(req.CheckInTime, "2:00 PM"));
+        await SetSetting("Hotel_CheckOutTime", req.CheckOutTime is null ? null : BdTimeHelper.NormalizeToBdAmPm(req.CheckOutTime, "12:00 PM"));
         await SetSetting("Hotel_Currency", req.Currency);
 
         await _context.SaveChangesAsync(cancellationToken);

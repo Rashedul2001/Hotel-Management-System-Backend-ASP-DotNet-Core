@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
@@ -382,7 +383,7 @@ public class TasksController(
             assignee.Id,
             new NotificationDispatchRequest(
                 Title: $"New Task Assigned ({category}): {task.Title}",
-                Message: $"{caller.FullName} assigned you a {task.Priority} task{(task.DueAt.HasValue ? $" due {task.DueAt.Value:MMM d, HH:mm} UTC" : "")}.",
+                Message: $"{caller.FullName} assigned you a {task.Priority} task{(task.DueAt.HasValue ? $" due {BdTimeHelper.FormatBdDateTime(task.DueAt.Value)}" : "")}.",
                 Type: "task",
                 Link: "/pms/tasks/assigned"
             ),

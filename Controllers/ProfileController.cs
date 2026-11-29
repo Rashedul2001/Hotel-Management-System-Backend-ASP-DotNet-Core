@@ -695,6 +695,23 @@ public class ProfileController(
         }
 
         var nextState = !user.TwoFactorEnabled;
+        if (nextState && !user.EmailConfirmed)
+        {
+            var logins = await _userManager.GetLoginsAsync(user);
+            var isGoogleConnected = logins.Any(l => l.LoginProvider.Equals("Google", StringComparison.OrdinalIgnoreCase));
+            if (isGoogleConnected)
+            {
+                user.EmailConfirmed = true;
+            }
+            else
+            {
+                return BadRequest(new
+                {
+                    message = "Please verify your email address before enabling two-factor authentication."
+                });
+            }
+        }
+
         user.TwoFactorEnabled = nextState;
         var result = await _userManager.UpdateAsync(user);
         if (!result.Succeeded)
