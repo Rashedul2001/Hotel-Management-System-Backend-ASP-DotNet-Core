@@ -20,6 +20,7 @@ public sealed class NotificationDispatcher(
     UserManager<ApplicationUser> userManager,
     IHubContext<DashboardHub> hubContext,
     IEmailService emailService,
+    IHotelSettingsService hotelSettingsService,
     IOptions<VapidSettings> vapidOptions,
     IConfiguration configuration,
     ILogger<NotificationDispatcher> logger) : INotificationDispatcher
@@ -28,6 +29,7 @@ public sealed class NotificationDispatcher(
     private readonly UserManager<ApplicationUser> _userManager = userManager;
     private readonly IHubContext<DashboardHub> _hubContext = hubContext;
     private readonly IEmailService _emailService = emailService;
+    private readonly IHotelSettingsService _hotelSettingsService = hotelSettingsService;
     private readonly VapidSettings _vapidOptions = vapidOptions.Value ?? new VapidSettings();
     private readonly IConfiguration _configuration = configuration;
     private readonly ILogger<NotificationDispatcher> _logger = logger;
@@ -39,9 +41,10 @@ public sealed class NotificationDispatcher(
 
     private async Task<VapidDetails> GetOrEnsureVapidDetailsAsync(CancellationToken cancellationToken)
     {
-        var subject = string.IsNullOrWhiteSpace(_vapidOptions.Subject)
-            ? "mailto:concierge@hotelvelora.com"
-            : _vapidOptions.Subject;
+        var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
+        var subject = !string.IsNullOrWhiteSpace(_vapidOptions.Subject)
+            ? _vapidOptions.Subject
+            : $"mailto:{hotelSettings.Email}";
         var publicKey = _vapidOptions.PublicKey;
         var privateKey = _vapidOptions.PrivateKey;
 

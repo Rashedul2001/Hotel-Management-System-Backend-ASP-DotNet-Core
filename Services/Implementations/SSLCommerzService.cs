@@ -9,11 +9,13 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
         HttpClient httpClient,
         IOptions<SSLCommerzSettings> options,
         IConfiguration configuration,
+        IHotelSettingsService hotelSettingsService,
         ILogger<SSLCommerzService> logger) : ISSLCommerzService
     {
         private readonly HttpClient _httpClient = httpClient;
         private readonly SSLCommerzSettings _settings = options.Value;
         private readonly IConfiguration _configuration = configuration;
+        private readonly IHotelSettingsService _hotelSettingsService = hotelSettingsService;
         private readonly ILogger<SSLCommerzService> _logger = logger;
 
         public async Task<SSLCommerzInitResponse> InitiatePaymentAsync(
@@ -25,12 +27,12 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
             var backendBaseUrl = _configuration["Backend:BaseUrl"] ?? "http://localhost:5052";
 
             var endpoint = $"{_settings.BaseUrl.TrimEnd('/')}/gwprocess/v4/api.php";
-
+            var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
 
             var address = string.IsNullOrWhiteSpace(customerAddress) ? "Dhaka" : customerAddress;
             var city = string.IsNullOrWhiteSpace(customerCity) ? "Dhaka" : customerCity;
-            var phone = string.IsNullOrWhiteSpace(booking.GuestPhone) ? "01700000000" : booking.GuestPhone;
-            var email = string.IsNullOrWhiteSpace(booking.GuestEmail) ? "guest@velorahotels.com" : booking.GuestEmail;
+            var phone = string.IsNullOrWhiteSpace(booking.GuestPhone) ? hotelSettings.FallbackGuestPhone : booking.GuestPhone;
+            var email = string.IsNullOrWhiteSpace(booking.GuestEmail) ? hotelSettings.FallbackGuestEmail : booking.GuestEmail;
             var name = string.IsNullOrWhiteSpace(booking.GuestName) ? "Hotel Guest" : booking.GuestName;
 
             var postData = new Dictionary<string, string>
@@ -126,11 +128,12 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
         {
             var backendBaseUrl = _configuration["Backend:BaseUrl"] ?? "http://localhost:5052";
             var endpoint = $"{_settings.BaseUrl.TrimEnd('/')}/gwprocess/v4/api.php";
+            var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
 
             var address = string.IsNullOrWhiteSpace(customerAddress) ? "Dhaka" : customerAddress;
             var city = string.IsNullOrWhiteSpace(customerCity) ? "Dhaka" : customerCity;
-            var phone = string.IsNullOrWhiteSpace(customerPhone) ? "01700000000" : customerPhone;
-            var email = string.IsNullOrWhiteSpace(customerEmail) ? "guest@velorahotels.com" : customerEmail;
+            var phone = string.IsNullOrWhiteSpace(customerPhone) ? hotelSettings.FallbackGuestPhone : customerPhone;
+            var email = string.IsNullOrWhiteSpace(customerEmail) ? hotelSettings.FallbackGuestEmail : customerEmail;
             var name = string.IsNullOrWhiteSpace(customerName) ? "Hotel Guest" : customerName;
 
             var postData = new Dictionary<string, string>

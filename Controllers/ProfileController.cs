@@ -748,10 +748,10 @@ public class ProfileController(
 
         try
         {
-            await _emailService.SendEmailAsync(
+            await _emailService.SendPasswordResetCodeAsync(
                 toEmail: user.Email!,
-                subject: "Reset your password - Hotel Velora",
-                htmlBody: $"<div style='font-family:sans-serif;padding:20px;max-width:500px;'><h2>Password Reset</h2><p>Hello {user.FullName},</p><p>Your password reset verification code is:</p><h1 style='color:#0d9488;letter-spacing:4px;'>{code}</h1><p>Use this code in your profile to complete password reset.</p></div>",
+                fullName: user.FullName ?? "Guest",
+                code: code,
                 cancellationToken: cancellationToken
             );
         }

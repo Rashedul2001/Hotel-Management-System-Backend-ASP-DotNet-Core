@@ -2,6 +2,7 @@ using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Hubs;
+using Hotel_Management_System_Backend_dotNet.Services.Implementations;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -17,11 +18,13 @@ public class SettingsController(
     ApplicationDbContext context,
     ICloudinaryService cloudinaryService,
     IAuditService auditService,
+    IHotelSettingsService hotelSettingsService,
     IHubContext<DashboardHub> hubContext) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
     private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
     private readonly IAuditService _auditService = auditService;
+    private readonly IHotelSettingsService _hotelSettingsService = hotelSettingsService;
     private readonly IHubContext<DashboardHub> _hubContext = hubContext;
 
     private const string DefaultHeroImageUrl =
@@ -283,22 +286,8 @@ public class SettingsController(
     [AllowAnonymous]
     public async Task<IActionResult> GetHotelInfo(CancellationToken cancellationToken)
     {
-        var settings = await _context.SystemSettings
-            .AsNoTracking()
-            .Where(s => s.Key.StartsWith("Hotel_"))
-            .ToDictionaryAsync(s => s.Key, s => s.Value, cancellationToken);
-
-        return Ok(new
-        {
-            hotelName = settings.GetValueOrDefault("Hotel_Name", "Hotel Velora"),
-            tagline = settings.GetValueOrDefault("Hotel_Tagline", "Luxury Sanctuary & Unrivaled Hospitality"),
-            address = settings.GetValueOrDefault("Hotel_Address", "Sobujbag, Savar Bus Stand, Savar, Dhaka, Bangladesh"),
-            phone = settings.GetValueOrDefault("Hotel_Phone", "+880 1700-000000"),
-            email = settings.GetValueOrDefault("Hotel_Email", "concierge@hotelvelora.com"),
-            checkInTime = BdTimeHelper.NormalizeToBdAmPm(settings.GetValueOrDefault("Hotel_CheckInTime", "2:00 PM"), "2:00 PM"),
-            checkOutTime = BdTimeHelper.NormalizeToBdAmPm(settings.GetValueOrDefault("Hotel_CheckOutTime", "12:00 PM"), "12:00 PM"),
-            currency = settings.GetValueOrDefault("Hotel_Currency", "BDT")
-        });
+        var snapshot = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
+        return Ok(snapshot);
     }
 
     public class UpdateHotelInfoRequest
@@ -311,6 +300,36 @@ public class SettingsController(
         public string? CheckInTime { get; set; }
         public string? CheckOutTime { get; set; }
         public string? Currency { get; set; }
+        public string? FrontDeskPhone { get; set; }
+        public string? FrontDeskEmail { get; set; }
+        public string? PrivacyEmail { get; set; }
+        public string? SupportEmail { get; set; }
+        public string? FallbackGuestEmail { get; set; }
+        public string? FallbackGuestPhone { get; set; }
+        public string? FrontDeskHours { get; set; }
+        public string? ConciergeHours { get; set; }
+        public List<DirectDepartmentContactDto>? DirectDepartments { get; set; }
+        public HotelSocialLinksDto? SocialLinks { get; set; }
+    }
+
+    private static string SanitizeSocialUrl(string? rawUrl)
+    {
+        var trimmed = (rawUrl ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmed)) return string.Empty;
+
+        if (!trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = $"https://{trimmed.TrimStart('/')}";
+        }
+
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            return uri.ToString();
+        }
+
+        return string.Empty;
     }
 
     [HttpPut("hotel-info")]
@@ -341,6 +360,46 @@ public class SettingsController(
         await SetSetting("Hotel_CheckInTime", req.CheckInTime is null ? null : BdTimeHelper.NormalizeToBdAmPm(req.CheckInTime, "2:00 PM"));
         await SetSetting("Hotel_CheckOutTime", req.CheckOutTime is null ? null : BdTimeHelper.NormalizeToBdAmPm(req.CheckOutTime, "12:00 PM"));
         await SetSetting("Hotel_Currency", req.Currency);
+        await SetSetting("Hotel_FrontDeskPhone", req.FrontDeskPhone);
+        await SetSetting("Hotel_FrontDeskEmail", req.FrontDeskEmail);
+        await SetSetting("Hotel_PrivacyEmail", req.PrivacyEmail);
+        await SetSetting("Hotel_SupportEmail", req.SupportEmail);
+        await SetSetting("Hotel_FallbackGuestEmail", req.FallbackGuestEmail);
+        await SetSetting("Hotel_FallbackGuestPhone", req.FallbackGuestPhone);
+        await SetSetting("Hotel_FrontDeskHours", req.FrontDeskHours);
+        await SetSetting("Hotel_ConciergeHours", req.ConciergeHours);
+
+        if (req.DirectDepartments is not null)
+        {
+            var sanitizedDepartments = req.DirectDepartments
+                .Where(d => !string.IsNullOrWhiteSpace(d.Title) || !string.IsNullOrWhiteSpace(d.Phone) || !string.IsNullOrWhiteSpace(d.Email))
+                .Select(d => new DirectDepartmentContactDto
+                {
+                    Title = (d.Title ?? string.Empty).Trim(),
+                    Description = (d.Description ?? string.Empty).Trim(),
+                    Phone = (d.Phone ?? string.Empty).Trim(),
+                    Email = (d.Email ?? string.Empty).Trim()
+                })
+                .ToList();
+
+            var deptJson = System.Text.Json.JsonSerializer.Serialize(sanitizedDepartments, HotelSettingsService.JsonOptions);
+            await SetSetting("Hotel_DirectDepartments", deptJson);
+        }
+
+        if (req.SocialLinks is not null)
+        {
+            var sanitizedSocials = new HotelSocialLinksDto
+            {
+                Instagram = SanitizeSocialUrl(req.SocialLinks.Instagram),
+                Facebook = SanitizeSocialUrl(req.SocialLinks.Facebook),
+                Twitter = SanitizeSocialUrl(req.SocialLinks.Twitter),
+                LinkedIn = SanitizeSocialUrl(req.SocialLinks.LinkedIn),
+                YouTube = SanitizeSocialUrl(req.SocialLinks.YouTube)
+            };
+
+            var socialJson = System.Text.Json.JsonSerializer.Serialize(sanitizedSocials, HotelSettingsService.JsonOptions);
+            await SetSetting("Hotel_SocialLinks", socialJson);
+        }
 
         await _context.SaveChangesAsync(cancellationToken);
 
@@ -349,7 +408,7 @@ public class SettingsController(
             category: "SystemSettings",
             entityName: "SystemSetting",
             entityId: "HotelInfo",
-            details: $"Updated hotel basic profile and settings (Name: {req.HotelName}, Phone: {req.Phone})"
+            details: $"Updated hotel settings (Name: {req.HotelName ?? "unchanged"}, Phone: {req.Phone ?? "unchanged"}, Departments: {req.DirectDepartments?.Count.ToString() ?? "unchanged"})"
         );
 
         await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync(
@@ -357,7 +416,8 @@ public class SettingsController(
             new { type = "hotel_settings", timestamp = DateTime.UtcNow },
             cancellationToken);
 
-        return Ok(new { message = "Hotel information updated successfully." });
+        var updatedSnapshot = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
+        return Ok(new { message = "Hotel information updated successfully.", data = updatedSnapshot });
     }
 
     private const string ConfirmationPrintTemplateSettingKey = "Booking_ConfirmationPrintTemplate";

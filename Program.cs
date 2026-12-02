@@ -54,6 +54,7 @@ builder.Services.Configure<CloudinarySettings>(
 builder.Services.AddScoped<ICloudinaryService, CloudinaryService>();
 builder.Services.AddScoped<IDashboardService, DashboardService>();
 builder.Services.AddScoped<IAuditService, AuditService>();
+builder.Services.AddScoped<IHotelSettingsService, HotelSettingsService>();
 
 builder.Services.Configure<SmtpSettings>(
     builder.Configuration.GetSection("SmtpSettings")

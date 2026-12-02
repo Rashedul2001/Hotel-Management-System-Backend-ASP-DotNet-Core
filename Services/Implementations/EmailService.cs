@@ -12,14 +12,17 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations;
 public sealed class EmailService : IEmailService
 {
     private readonly SmtpSettings _settings;
+    private readonly IHotelSettingsService _hotelSettingsService;
     private readonly ILogger<EmailService> _logger;
 
     public EmailService(
         IOptions<SmtpSettings> options,
         IConfiguration config,
+        IHotelSettingsService hotelSettingsService,
         ILogger<EmailService> logger)
     {
         _settings = options.Value ?? new SmtpSettings();
+        _hotelSettingsService = hotelSettingsService;
 
         // Also allow configuration from "EmailSettings" section (Gmail App Password, Brevo, Resend, etc.)
         var emailSection = config.GetSection("EmailSettings");
@@ -52,11 +55,17 @@ public sealed class EmailService : IEmailService
     private static string Encode(string? value) => WebUtility.HtmlEncode(value ?? string.Empty);
 
     private static string BuildVeloraEmailHtml(
+        HotelSettingsSnapshot hotel,
         string pageTitle,
         string headerSubtitle,
         string bodyHtml,
-        string accentColor = "#0f766e")
+        string accentColor = "#1b5e46")
     {
+        var hotelName = string.IsNullOrWhiteSpace(hotel.HotelName) ? "Hotel Velora" : hotel.HotelName;
+        var address = string.IsNullOrWhiteSpace(hotel.Address) ? "Sobujbag, Savar Bus Stand, Savar, Dhaka, Bangladesh" : hotel.Address;
+        var phone = string.IsNullOrWhiteSpace(hotel.Phone) ? "+880 1700-000000" : hotel.Phone;
+        var email = string.IsNullOrWhiteSpace(hotel.Email) ? "concierge@hotelvelora.com" : hotel.Email;
+
         return $@"<!DOCTYPE html>
 <html lang=""en"">
 <head>
@@ -70,10 +79,18 @@ public sealed class EmailService : IEmailService
       <td align=""center"">
         <table role=""presentation"" width=""100%"" cellspacing=""0"" cellpadding=""0"" border=""0"" style=""max-width:600px;background:#ffffff;border-radius:18px;border:1px solid #e2e8f0;overflow:hidden;box-shadow:0 8px 28px rgba(15,23,42,0.08);"">
           <tr>
-            <td style=""background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);padding:30px 28px;text-align:center;border-bottom:3px solid {accentColor};"">
-              <div style=""display:inline-block;width:40px;height:40px;line-height:40px;border-radius:10px;background:{accentColor};color:#ffffff;font-size:20px;font-weight:700;margin-bottom:10px;"">V</div>
-              <h1 style=""margin:0;font-size:24px;font-weight:700;letter-spacing:-0.4px;color:#ffffff;"">Hotel Velora &amp; Suites</h1>
-              <p style=""margin:6px 0 0;font-size:11px;color:#cbd5e1;text-transform:uppercase;letter-spacing:2.2px;"">{Encode(headerSubtitle)}</p>
+            <td style=""background:linear-gradient(135deg,#0f172a 0%,#1e293b 100%);padding:26px 28px;text-align:center;border-bottom:3px solid {accentColor};"">
+              <table role=""presentation"" cellspacing=""0"" cellpadding=""0"" border=""0"" align=""center"" style=""margin:0 auto;"">
+                <tr>
+                  <td style=""width:42px;height:42px;border-radius:12px;background:#1b5e46;color:#f8fafc;font-family:Georgia,'Times New Roman',serif;font-size:21px;font-weight:700;text-align:center;vertical-align:middle;line-height:42px;box-shadow:0 2px 8px rgba(0,0,0,0.25);"">
+                    V
+                  </td>
+                  <td style=""padding-left:12px;text-align:left;vertical-align:middle;"">
+                    <div style=""font-family:Georgia,'Times New Roman',serif;font-size:22px;font-weight:600;letter-spacing:-0.4px;color:#ffffff;line-height:1.1;"">{Encode(hotelName)}</div>
+                    <div style=""margin-top:3px;font-size:10px;color:#cbd5e1;text-transform:uppercase;letter-spacing:2.2px;"">{Encode(headerSubtitle)}</div>
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
           <tr>
@@ -82,10 +99,11 @@ public sealed class EmailService : IEmailService
             </td>
           </tr>
           <tr>
-            <td style=""background:#f8fafc;border-top:1px solid #e2e8f0;padding:20px 28px;text-align:center;font-size:12px;color:#64748b;line-height:1.5;"">
-              <strong style=""color:#0f172a;"">Hotel Velora &amp; Suites</strong><br>
-              Sobujbag, Savar Bus Stand, Savar, Dhaka, Bangladesh<br>
-              24/7 Concierge: +880 1700-000000 &middot; &copy; {DateTime.UtcNow.Year} Hotel Velora &amp; Suites
+            <td style=""background:#f8fafc;border-top:1px solid #e2e8f0;padding:20px 28px;text-align:center;font-size:12px;color:#64748b;line-height:1.6;"">
+              <strong style=""color:#0f172a;"">{Encode(hotelName)}</strong><br>
+              {Encode(address)}<br>
+              24/7 Concierge: {Encode(phone)} &middot; {Encode(email)}<br>
+              &copy; {DateTime.UtcNow.Year} {Encode(hotelName)}
             </td>
           </tr>
         </table>
@@ -101,6 +119,7 @@ public sealed class EmailService : IEmailService
         string code,
         CancellationToken cancellationToken = default)
     {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var body = $@"
 <div style=""text-align:center;"">
   <h2 style=""font-size:20px;color:#0f172a;margin:0 0 8px;"">Verify Your Email Address</h2>
@@ -111,56 +130,81 @@ public sealed class EmailService : IEmailService
   <p style=""font-size:13px;color:#64748b;line-height:1.5;margin:0;"">This code expires in 10 minutes. If you did not request this verification, you can safely ignore this email.</p>
 </div>";
 
-        var htmlBody = BuildVeloraEmailHtml("Verification Code - Hotel Velora", "Account Security & Verification", body);
-        await SendEmailAsync(toEmail, "Your Hotel Velora Verification Code", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, $"Verification Code - {hotel.HotelName}", "Account Security & Verification", body);
+        await SendEmailAsync(toEmail, $"Your {hotel.HotelName} Verification Code", htmlBody, cancellationToken);
     }
 
-    public Task SendContactConfirmationAsync(
+    public async Task SendPasswordResetCodeAsync(
+        string toEmail,
+        string fullName,
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
+        var safeName = Encode(string.IsNullOrWhiteSpace(fullName) ? "Guest" : fullName);
+        var body = $@"
+<div style=""text-align:center;"">
+  <h2 style=""font-size:20px;color:#0f172a;margin:0 0 8px;"">Password Reset Verification</h2>
+  <p style=""font-size:14px;color:#475569;margin:0 0 12px;"">Hello {safeName}, please enter the 6-digit reset code below in your profile to set a new password:</p>
+  <div style=""background:#f0fdf4;border:1.5px solid #86efac;border-radius:14px;padding:18px 28px;margin:20px auto;display:inline-block;"">
+    <div style=""font-family:monospace;font-size:32px;font-weight:700;letter-spacing:8px;color:#0f766e;margin:0;"">{Encode(code)}</div>
+  </div>
+  <p style=""font-size:13px;color:#64748b;line-height:1.5;margin:0;"">This code expires in 15 minutes. If you did not request a password reset, please contact us at {Encode(hotel.Phone)} or {Encode(hotel.Email)}.</p>
+</div>";
+
+        var htmlBody = BuildVeloraEmailHtml(hotel, $"Reset Your Password - {hotel.HotelName}", "Account Recovery", body);
+        await SendEmailAsync(toEmail, $"Reset your password - {hotel.HotelName}", htmlBody, cancellationToken);
+    }
+
+    public async Task SendContactConfirmationAsync(
         string toEmail,
         string guestName,
         string subject,
         CancellationToken cancellationToken = default)
     {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var body = $@"
 <p style=""font-weight:600;color:#0f172a;font-size:16px;margin:0 0 12px;"">Dear {Encode(guestName)},</p>
-<p style=""margin:0 0 16px;"">Thank you for reaching out to Hotel Velora. We have received your inquiry and our concierge team is reviewing the details.</p>
+<p style=""margin:0 0 16px;"">Thank you for reaching out to {Encode(hotel.HotelName)}. We have received your inquiry and our concierge team is reviewing the details.</p>
 <div style=""background:#f1f5f9;border-radius:12px;padding:16px;margin:20px 0;border-left:4px solid #3b82f6;"">
   <strong>Subject:</strong> {Encode(subject)}<br>
   <strong>Status:</strong> Under Concierge Review
 </div>
-<p style=""margin:0 0 16px;"">A member of our team will respond to your message shortly. For urgent reservation or front desk needs, our team is available 24/7 at +880 1700-000000.</p>
-<p style=""margin:24px 0 0;"">Warm regards,<br><strong>Hotel Velora Concierge Team</strong></p>";
+<p style=""margin:0 0 16px;"">A member of our team will respond to your message shortly. For urgent reservation or front desk needs, our team is available 24/7 at {Encode(hotel.Phone)} or {Encode(hotel.Email)}.</p>
+<p style=""margin:24px 0 0;"">Warm regards,<br><strong>{Encode(hotel.HotelName)} Concierge Team</strong></p>";
 
-        var htmlBody = BuildVeloraEmailHtml("Inquiry Received - Hotel Velora", "Luxury Sanctuary & Hospitality", body, "#2563eb");
-        return SendEmailAsync(toEmail, $"[Hotel Velora] We have received your inquiry: {subject}", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, $"Inquiry Received - {hotel.HotelName}", hotel.Tagline, body, "#2563eb");
+        await SendEmailAsync(toEmail, $"[{hotel.HotelName}] We have received your inquiry: {subject}", htmlBody, cancellationToken);
     }
 
-    public Task SendContactReplyAsync(
+    public async Task SendContactReplyAsync(
         string toEmail,
         string guestName,
         string subject,
         string replyMessage,
         CancellationToken cancellationToken = default)
     {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var body = $@"
 <p style=""font-weight:600;color:#0f172a;font-size:16px;margin:0 0 12px;"">Dear {Encode(guestName)},</p>
 <p style=""font-size:12px;color:#64748b;margin:0 0 8px;"">In response to your inquiry regarding <strong>&ldquo;{Encode(subject)}&rdquo;</strong>:</p>
 <div style=""background:#eff6ff;border-radius:12px;padding:20px;margin:20px 0;border-left:4px solid #2563eb;color:#1e3a8a;font-size:14.5px;"">
   {Encode(replyMessage).Replace("\n", "<br>")}
 </div>
-<p style=""margin:0 0 16px;"">If you have any further questions or if we can assist you with upcoming reservations, dining, or transfers, please feel free to reply directly to this email or visit our front desk.</p>
-<p style=""margin:24px 0 0;"">Warmest regards,<br><strong>Hotel Velora Concierge &amp; Management</strong></p>";
+<p style=""margin:0 0 16px;"">If you have any further questions or if we can assist you with upcoming reservations, dining, or transfers, please feel free to reply directly to this email or contact us at {Encode(hotel.Phone)}.</p>
+<p style=""margin:24px 0 0;"">Warmest regards,<br><strong>{Encode(hotel.HotelName)} Concierge &amp; Management</strong></p>";
 
-        var htmlBody = BuildVeloraEmailHtml("Response to your inquiry - Hotel Velora", "Luxury Sanctuary & Hospitality", body, "#2563eb");
-        return SendEmailAsync(toEmail, $"[Hotel Velora Response] Re: {subject}", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, $"Response to your inquiry - {hotel.HotelName}", hotel.Tagline, body, "#2563eb");
+        await SendEmailAsync(toEmail, $"[{hotel.HotelName} Response] Re: {subject}", htmlBody, cancellationToken);
     }
 
-    public Task SendPromotionalOfferAsync(
+    public async Task SendPromotionalOfferAsync(
         string toEmail,
         string guestName,
         OfferEmailPayload offer,
         CancellationToken cancellationToken = default)
     {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var scopeLabel = !string.IsNullOrWhiteSpace(offer.RoomName)
             ? $"Room Exclusive: {offer.RoomName}"
             : !string.IsNullOrWhiteSpace(offer.Category)
@@ -191,7 +235,7 @@ public sealed class EmailService : IEmailService
 </div>
 <h2 style=""margin:0 0 10px;font-size:22px;color:#0f172a;line-height:1.3;"">{Encode(offer.Title)}</h2>
 <p style=""margin:0 0 14px;color:#334155;"">Dear {Encode(string.IsNullOrWhiteSpace(guestName) ? "Valued Guest" : guestName)},</p>
-<p style=""margin:0 0 18px;color:#475569;"">{Encode(string.IsNullOrWhiteSpace(offer.Description) ? "Enjoy special member savings on your next luxury escape at Hotel Velora & Suites." : offer.Description)}</p>
+<p style=""margin:0 0 18px;color:#475569;"">{Encode(string.IsNullOrWhiteSpace(offer.Description) ? $"Enjoy special member savings on your next luxury escape at {hotel.HotelName}." : offer.Description)}</p>
 <div style=""background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:18px 0;"">
   <p style=""margin:0;font-size:13px;color:#0f172a;""><strong>Eligible Stay:</strong> {Encode(scopeLabel)}</p>
   <p style=""margin:6px 0 0;font-size:13px;color:#0f766e;""><strong>Member Privilege:</strong> {offer.DiscountPercentage}% instant savings applied automatically at checkout</p>
@@ -203,17 +247,18 @@ public sealed class EmailService : IEmailService
     Explore &amp; Book This Offer &rarr;
   </a>
 </div>
-<p style=""margin:18px 0 0;font-size:12px;color:#64748b;text-align:center;"">You received this invitation because promotional offer alerts are enabled in your Velora profile preferences.</p>";
+<p style=""margin:18px 0 0;font-size:12px;color:#64748b;text-align:center;"">You received this invitation because promotional offer alerts are enabled in your profile preferences.</p>";
 
-        var htmlBody = BuildVeloraEmailHtml($"Special Offer: {offer.Title}", "Exclusive Guest Offer", body, "#b45309");
-        return SendEmailAsync(toEmail, $"[Hotel Velora] {offer.DiscountPercentage}% OFF — {offer.Title}", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, $"Special Offer: {offer.Title}", "Exclusive Guest Offer", body, "#b45309");
+        await SendEmailAsync(toEmail, $"[{hotel.HotelName}] {offer.DiscountPercentage}% OFF — {offer.Title}", htmlBody, cancellationToken);
     }
 
-    public Task SendBookingConfirmationAsync(
+    public async Task SendBookingConfirmationAsync(
         string toEmail,
         BookingEmailPayload booking,
         CancellationToken cancellationToken = default)
     {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var roomLabel = booking.RoomNumber.HasValue
             ? $"{booking.RoomName} (Room #{booking.RoomNumber})"
             : booking.RoomName;
@@ -230,7 +275,7 @@ public sealed class EmailService : IEmailService
   &#10003; Reservation Confirmed
 </div>
 <h2 style=""margin:0 0 8px;font-size:22px;color:#0f172a;"">Your Stay Is Confirmed!</h2>
-<p style=""margin:0 0 18px;color:#475569;"">Dear {Encode(booking.GuestName)}, thank you for choosing Hotel Velora &amp; Suites. We are delighted to confirm your upcoming reservation.</p>
+<p style=""margin:0 0 18px;color:#475569;"">Dear {Encode(booking.GuestName)}, thank you for choosing {Encode(hotel.HotelName)}. We are delighted to confirm your upcoming reservation.</p>
 
 <div style=""background:#f8fafc;border:1px solid #e2e8f0;border-radius:14px;padding:18px 20px;margin:20px 0;"">
   <div style=""display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid #e2e8f0;"">
@@ -246,11 +291,11 @@ public sealed class EmailService : IEmailService
     </tr>
     <tr>
       <td style=""padding:8px 0;color:#64748b;border-top:1px solid #e2e8f0;"">Check-In</td>
-      <td style=""padding:8px 0;text-align:right;color:#0f172a;font-weight:600;border-top:1px solid #e2e8f0;"">{booking.CheckInDate:ddd, MMM d, yyyy} (from 2:00 PM)</td>
+      <td style=""padding:8px 0;text-align:right;color:#0f172a;font-weight:600;border-top:1px solid #e2e8f0;"">{booking.CheckInDate:ddd, MMM d, yyyy} (from {Encode(hotel.CheckInTime)})</td>
     </tr>
     <tr>
       <td style=""padding:8px 0;color:#64748b;border-top:1px solid #e2e8f0;"">Check-Out</td>
-      <td style=""padding:8px 0;text-align:right;color:#0f172a;font-weight:600;border-top:1px solid #e2e8f0;"">{booking.CheckOutDate:ddd, MMM d, yyyy} (before 12:00 PM)</td>
+      <td style=""padding:8px 0;text-align:right;color:#0f172a;font-weight:600;border-top:1px solid #e2e8f0;"">{booking.CheckOutDate:ddd, MMM d, yyyy} (before {Encode(hotel.CheckOutTime)})</td>
     </tr>
     <tr>
       <td style=""padding:8px 0;color:#64748b;border-top:1px solid #e2e8f0;"">Duration &amp; Guests</td>
@@ -273,17 +318,18 @@ public sealed class EmailService : IEmailService
     View Reservation Details &rarr;
   </a>
 </div>
-<p style=""margin:20px 0 0;color:#475569;"">We look forward to welcoming you soon,<br><strong>Hotel Velora Front Desk &amp; Concierge</strong></p>";
+<p style=""margin:20px 0 0;color:#475569;"">We look forward to welcoming you soon,<br><strong>{Encode(hotel.HotelName)} Front Desk &amp; Concierge</strong></p>";
 
-        var htmlBody = BuildVeloraEmailHtml($"Booking Confirmed {booking.ConfirmationNumber}", "Reservation Confirmation", body, "#0f766e");
-        return SendEmailAsync(toEmail, $"[Hotel Velora] Reservation Confirmed — {booking.ConfirmationNumber}", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, $"Booking Confirmed {booking.ConfirmationNumber}", "Reservation Confirmation", body, "#1b5e46");
+        await SendEmailAsync(toEmail, $"[{hotel.HotelName}] Reservation Confirmed — {booking.ConfirmationNumber}", htmlBody, cancellationToken);
     }
 
-    public Task SendBookingCancellationAsync(
+    public async Task SendBookingCancellationAsync(
         string toEmail,
         BookingCancellationEmailPayload cancellation,
         CancellationToken cancellationToken = default)
     {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var refundBoxStyle = cancellation.IsPaid && cancellation.RefundAmount > 0
             ? "background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;"
             : "background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;";
@@ -335,17 +381,18 @@ public sealed class EmailService : IEmailService
     View Booking Details &rarr;
   </a>
 </div>
-<p style=""margin:20px 0 0;color:#475569;"">We hope to welcome you on a future trip,<br><strong>Hotel Velora Reservations Team</strong></p>";
+<p style=""margin:20px 0 0;color:#475569;"">We hope to welcome you on a future trip,<br><strong>{Encode(hotel.HotelName)} Reservations Team</strong></p>";
 
-        var htmlBody = BuildVeloraEmailHtml($"Reservation Cancelled {cancellation.ConfirmationNumber}", "Cancellation & Refund Notice", body, "#dc2626");
-        return SendEmailAsync(toEmail, $"[Hotel Velora] Reservation Cancelled — {cancellation.ConfirmationNumber}", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, $"Reservation Cancelled {cancellation.ConfirmationNumber}", "Cancellation & Refund Notice", body, "#dc2626");
+        await SendEmailAsync(toEmail, $"[{hotel.HotelName}] Reservation Cancelled — {cancellation.ConfirmationNumber}", htmlBody, cancellationToken);
     }
 
-    public Task SendReviewReminderAsync(
+    public async Task SendReviewReminderAsync(
         string toEmail,
         ReviewReminderEmailPayload reminder,
         CancellationToken cancellationToken = default)
     {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var body = $@"
 <div style=""text-align:center;margin-bottom:18px;"">
   <div style=""font-size:24px;letter-spacing:4px;color:#f59e0b;margin-bottom:8px;"">&#9733; &#9733; &#9733; &#9733; &#9733;</div>
@@ -362,22 +409,23 @@ public sealed class EmailService : IEmailService
     Rate &amp; Review Your Stay &rarr;
   </a>
 </div>
-<p style=""margin:20px 0 0;color:#475569;"">With warm gratitude,<br><strong>Hotel Velora Guest Relations</strong></p>";
+<p style=""margin:20px 0 0;color:#475569;"">With warm gratitude,<br><strong>{Encode(hotel.HotelName)} Guest Relations</strong></p>";
 
-        var htmlBody = BuildVeloraEmailHtml("Share Your Stay Experience - Hotel Velora", "Guest Experience & Feedback", body, "#d97706");
-        return SendEmailAsync(toEmail, $"[Hotel Velora] Share a quick review of your stay in {reminder.RoomName}", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, $"Share Your Stay Experience - {hotel.HotelName}", "Guest Experience & Feedback", body, "#d97706");
+        await SendEmailAsync(toEmail, $"[{hotel.HotelName}] Share a quick review of your stay in {reminder.RoomName}", htmlBody, cancellationToken);
     }
 
-    public Task SendSecurityAlertAsync(
+    public async Task SendSecurityAlertAsync(
         string toEmail,
         SecurityAlertEmailPayload alert,
         CancellationToken cancellationToken = default)
     {
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var (badgeText, headline) = alert.AlertType switch
         {
             SecurityAlertType.PasswordChanged => ("Security Alert: Password Updated", "Your Account Password Was Changed"),
             SecurityAlertType.EmailChanged => ("Security Alert: Email Updated", "Your Account Email Address Was Changed"),
-            SecurityAlertType.AccountDeleted => ("Security Alert: Account Deleted", "Your Hotel Velora Account Was Deleted"),
+            SecurityAlertType.AccountDeleted => ("Security Alert: Account Deleted", $"Your {hotel.HotelName} Account Was Deleted"),
             _ => ("Security Alert", "Account Security Update")
         };
 
@@ -427,15 +475,15 @@ public sealed class EmailService : IEmailService
 
 <div style=""background:#fff1f2;border:1px solid #fecdd3;border-radius:12px;padding:14px 16px;font-size:13px;color:#881337;"">
   <strong>Did not recognize this activity?</strong><br>
-  If you did not initiate this change, please contact Hotel Velora Security &amp; Front Desk immediately at +880 1700-000000 or concierge@hotelvelora.com.
+  If you did not initiate this change, please contact {Encode(hotel.HotelName)} Security &amp; Front Desk immediately at {Encode(hotel.Phone)} or {Encode(hotel.Email)}.
 </div>
 {actionButton}";
 
-        var htmlBody = BuildVeloraEmailHtml(badgeText, "Account Security Alert", body, "#dc2626");
-        return SendEmailAsync(toEmail, $"[Hotel Velora Security Alert] {headline}", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, badgeText, "Account Security Alert", body, "#dc2626");
+        await SendEmailAsync(toEmail, $"[{hotel.HotelName} Security Alert] {headline}", htmlBody, cancellationToken);
     }
 
-    public Task SendWalkInWelcomeEmailAsync(
+    public async Task SendWalkInWelcomeEmailAsync(
         string toEmail,
         string guestName,
         string temporaryPassword,
@@ -443,15 +491,16 @@ public sealed class EmailService : IEmailService
         string loginUrl,
         CancellationToken cancellationToken = default)
     {
-        var safeName = System.Net.WebUtility.HtmlEncode(guestName);
-        var safeEmail = System.Net.WebUtility.HtmlEncode(toEmail);
-        var safePassword = System.Net.WebUtility.HtmlEncode(temporaryPassword);
-        var safeConf = System.Net.WebUtility.HtmlEncode(confirmationNumber);
-        var safeUrl = System.Net.WebUtility.HtmlEncode(loginUrl);
+        var hotel = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
+        var safeName = WebUtility.HtmlEncode(guestName);
+        var safeEmail = WebUtility.HtmlEncode(toEmail);
+        var safePassword = WebUtility.HtmlEncode(temporaryPassword);
+        var safeConf = WebUtility.HtmlEncode(confirmationNumber);
+        var safeUrl = WebUtility.HtmlEncode(loginUrl);
 
         var body = $@"
 <p style=""margin:0 0 14px;"">Dear <strong>{safeName}</strong>,</p>
-<p style=""margin:0 0 14px;"">Welcome to <strong>Hotel Velora</strong>! A guest portal account has been created for your reservation <strong>#{safeConf}</strong> so you can view your booking details, check your folio, and settle any remaining balance online.</p>
+<p style=""margin:0 0 14px;"">Welcome to <strong>{Encode(hotel.HotelName)}</strong>! A guest portal account has been created for your reservation <strong>#{safeConf}</strong> so you can view your booking details, check your folio, and settle any remaining balance online.</p>
 <div style=""background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px 18px;margin:16px 0;"">
   <div style=""font-size:13px;color:#475569;margin-bottom:6px;""><strong>Portal Login Credentials</strong></div>
   <div style=""font-size:14px;color:#0f172a;margin-bottom:4px;"">Email: <strong>{safeEmail}</strong></div>
@@ -460,8 +509,8 @@ public sealed class EmailService : IEmailService
 <p style=""margin:0 0 18px;font-size:13px;color:#64748b;"">For your security, please sign in and update your password from your Profile settings.</p>
 <p style=""margin:0;""><a href=""{safeUrl}"" style=""display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:600;padding:12px 20px;border-radius:10px;"">Sign In to Your Guest Portal</a></p>";
 
-        var htmlBody = BuildVeloraEmailHtml("Guest Portal", $"Welcome to Hotel Velora (#{safeConf})", body, "#0f172a");
-        return SendEmailAsync(toEmail, $"Welcome to Hotel Velora — Reservation #{safeConf}", htmlBody, cancellationToken);
+        var htmlBody = BuildVeloraEmailHtml(hotel, "Guest Portal", $"Welcome to {hotel.HotelName} (#{safeConf})", body, "#0f172a");
+        await SendEmailAsync(toEmail, $"Welcome to {hotel.HotelName} — Reservation #{safeConf}", htmlBody, cancellationToken);
     }
 
     public async Task SendEmailAsync(

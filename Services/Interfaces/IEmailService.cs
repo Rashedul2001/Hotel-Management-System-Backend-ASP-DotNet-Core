@@ -89,6 +89,12 @@ public interface IEmailService
         string code,
         CancellationToken cancellationToken = default);
 
+    Task SendPasswordResetCodeAsync(
+        string toEmail,
+        string fullName,
+        string code,
+        CancellationToken cancellationToken = default);
+
     Task SendContactConfirmationAsync(
         string toEmail,
         string guestName,

@@ -24,6 +24,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         IAuditService auditService,
         IEmailService emailService,
         INotificationDispatcher notificationDispatcher,
+        IHotelSettingsService hotelSettingsService,
         IConfiguration configuration,
         IHubContext<DashboardHub> hubContext,
         ILogger<BookingsController> logger) : ControllerBase
@@ -34,6 +35,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly IAuditService _auditService = auditService;
         private readonly IEmailService _emailService = emailService;
         private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+        private readonly IHotelSettingsService _hotelSettingsService = hotelSettingsService;
         private readonly IConfiguration _configuration = configuration;
         private readonly IHubContext<DashboardHub> _hubContext = hubContext;
         private readonly ILogger<BookingsController> _logger = logger;
@@ -91,8 +93,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 NotificationCategory.BookingUpdates,
                 cancellationToken);
 
+            var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
             if (emailAllowed &&
                 !string.IsNullOrWhiteSpace(booking.GuestEmail) &&
+                !string.Equals(booking.GuestEmail, hotelSettings.FrontDeskEmail, StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(booking.GuestEmail, "frontdesk@velora.com", StringComparison.OrdinalIgnoreCase))
             {
                 try
@@ -155,8 +159,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 NotificationCategory.BookingUpdates,
                 cancellationToken);
 
+            var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
             if (emailAllowed &&
                 !string.IsNullOrWhiteSpace(booking.GuestEmail) &&
+                !string.Equals(booking.GuestEmail, hotelSettings.FrontDeskEmail, StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(booking.GuestEmail, "frontdesk@velora.com", StringComparison.OrdinalIgnoreCase))
             {
                 try
@@ -737,11 +743,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 ? dto.TotalPrice.Value
                 : room.Price * nights;
 
+            var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
             var staffUser = await _userManager.GetUserAsync(User);
             var guestName = string.IsNullOrWhiteSpace(dto.GuestName) ? "Walk-in Guest" : dto.GuestName.Trim();
             var guestNidNumber = string.IsNullOrWhiteSpace(dto.GuestNidNumber) ? null : dto.GuestNidNumber.Trim();
             var guestEmail = string.IsNullOrWhiteSpace(dto.GuestEmail) ? string.Empty : dto.GuestEmail.Trim();
-            var guestPhone = string.IsNullOrWhiteSpace(dto.GuestPhone) ? "+880 1700-000000" : dto.GuestPhone.Trim();
+            var guestPhone = string.IsNullOrWhiteSpace(dto.GuestPhone) ? hotelSettings.FallbackGuestPhone : dto.GuestPhone.Trim();
             var bookingSource = string.IsNullOrWhiteSpace(dto.BookingSource) ? "WalkIn" : dto.BookingSource.Trim();
 
             string? assignedGuestUserId = null;
@@ -750,6 +757,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var hasRealGuestEmail = !string.IsNullOrWhiteSpace(guestEmail) &&
                                     guestEmail.Contains('@') &&
+                                    !guestEmail.Equals(hotelSettings.FrontDeskEmail, StringComparison.OrdinalIgnoreCase) &&
                                     !guestEmail.Equals("frontdesk@velora.com", StringComparison.OrdinalIgnoreCase);
 
             if (hasRealGuestEmail)
@@ -798,7 +806,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             if (string.IsNullOrWhiteSpace(guestEmail))
             {
-                guestEmail = "frontdesk@velora.com";
+                guestEmail = hotelSettings.FrontDeskEmail;
             }
 
             // Never assign walk-in reservation ownership to the staff member if no guest account matched

@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
@@ -21,6 +22,7 @@ public class FoodController(
     IAuditService auditService,
     IPmsAccessService pmsAccessService,
     INotificationDispatcher notificationDispatcher,
+    IHotelSettingsService hotelSettingsService,
     ILogger<FoodController> logger) : ControllerBase
 {
     private readonly ApplicationDbContext _context = context;
@@ -29,6 +31,7 @@ public class FoodController(
     private readonly IAuditService _auditService = auditService;
     private readonly IPmsAccessService _pmsAccessService = pmsAccessService;
     private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+    private readonly IHotelSettingsService _hotelSettingsService = hotelSettingsService;
     private readonly ILogger<FoodController> _logger = logger;
 
     private async Task<(bool Allowed, PmsCallerContext? Caller)> EnsureRestaurantAccessAsync(CancellationToken ct)
@@ -303,7 +306,157 @@ public class FoodController(
     }
 
     // =========================================================
-    // 6. CHECK ACTIVE STAY IN HOTEL
+    // 0. RESTAURANT & F&B DASHBOARD OVERVIEW (PMS)
+    // =========================================================
+    [HttpGet("dashboard")]
+    [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.RestaurantManager},{Roles.Staff}")]
+    public async Task<IActionResult> GetDashboard(CancellationToken cancellationToken)
+    {
+        var (allowed, _) = await EnsureRestaurantAccessAsync(cancellationToken);
+        if (!allowed) return Forbid();
+
+        var orders = await _context.RoomServiceOrders
+            .AsNoTracking()
+            .Include(o => o.Booking)
+            .OrderByDescending(o => o.OrderTime)
+            .ToListAsync(cancellationToken);
+
+        var foods = await _context.FoodItems
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+
+        var staffMembers = await _context.StaffMembers
+            .AsNoTracking()
+            .Include(s => s.Department)
+            .Where(s => s.Department != null &&
+                        (s.Department.Name.Contains("Restaurant") ||
+                         s.Department.Name.Contains("Food") ||
+                         s.Department.Name.Contains("Kitchen") ||
+                         s.Department.Name.Contains("Beverage")) &&
+                        s.Status == "Active")
+            .OrderBy(s => s.FirstName)
+            .ToListAsync(cancellationToken);
+
+        var restaurantTasks = await _context.StaffTasks
+            .AsNoTracking()
+            .Where(t => t.Category == "Restaurant" || t.LinkedEntityType == "RoomServiceOrder")
+            .ToListAsync(cancellationToken);
+
+        var todayBd = BdTimeHelper.NowBd().Date;
+        var nonCancelledOrders = orders.Where(o => !string.Equals(o.Status, "Cancelled", StringComparison.OrdinalIgnoreCase)).ToList();
+        var todayOrdersList = nonCancelledOrders.Where(o => BdTimeHelper.ToBdTime(o.OrderTime).Date == todayBd).ToList();
+
+        var totalOrders = orders.Count;
+        var pendingOrders = orders.Count(o => string.Equals(o.Status, "Pending", StringComparison.OrdinalIgnoreCase));
+        var inPreparationOrders = orders.Count(o => string.Equals(o.Status, "InPreparation", StringComparison.OrdinalIgnoreCase));
+        var deliveredOrders = orders.Count(o => string.Equals(o.Status, "Delivered", StringComparison.OrdinalIgnoreCase));
+        var cancelledOrders = orders.Count(o => string.Equals(o.Status, "Cancelled", StringComparison.OrdinalIgnoreCase));
+        var todayOrders = todayOrdersList.Count;
+        var todayRevenue = todayOrdersList.Sum(o => o.TotalAmount);
+        var totalRevenue = nonCancelledOrders.Sum(o => o.TotalAmount);
+        var directPaidRevenue = nonCancelledOrders
+            .Where(o => string.Equals(o.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+            .Sum(o => o.TotalAmount);
+        var roomChargeRevenue = nonCancelledOrders
+            .Where(o => string.Equals(o.PaymentMethod, "RoomCharge", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(o.PaymentStatus, "RoomCharge", StringComparison.OrdinalIgnoreCase))
+            .Sum(o => o.TotalAmount);
+
+        var totalMenuItems = foods.Count;
+        var availableMenuItems = foods.Count(f => f.IsAvailable);
+        var unavailableMenuItems = totalMenuItems - availableMenuItems;
+        var vegMenuItems = foods.Count(f => f.IsVegetarian);
+        var spicyMenuItems = foods.Count(f => f.IsSpicy);
+        var averagePrepMinutes = foods.Count > 0 ? Math.Round(foods.Average(f => f.PreparationTimeMinutes), 1) : 0;
+
+        var orderCategories = nonCancelledOrders
+            .GroupBy(o => string.IsNullOrWhiteSpace(o.OrderCategory) ? "InRoomDining" : o.OrderCategory)
+            .Select(g => new
+            {
+                Category = g.Key,
+                Count = g.Count(),
+                Revenue = g.Sum(x => x.TotalAmount)
+            })
+            .OrderByDescending(x => x.Revenue)
+            .ToList();
+
+        var menuCategories = foods
+            .GroupBy(f => string.IsNullOrWhiteSpace(f.Category) ? "General" : f.Category)
+            .Select(g => new
+            {
+                Category = g.Key,
+                TotalItems = g.Count(),
+                AvailableItems = g.Count(f => f.IsAvailable),
+                AvgPrice = Math.Round(g.Average(f => f.Price), 0)
+            })
+            .OrderByDescending(x => x.TotalItems)
+            .ToList();
+
+        var staffWorkload = staffMembers.Select(s =>
+        {
+            var assigned = restaurantTasks.Where(t => !string.IsNullOrWhiteSpace(s.UserId) && t.AssignedToUserId == s.UserId).ToList();
+            return new
+            {
+                s.Id,
+                s.StaffCode,
+                s.UserId,
+                FullName = s.FirstName + " " + s.LastName,
+                s.Phone,
+                s.Email,
+                s.Shift,
+                DepartmentName = s.Department?.Name ?? "Restaurant",
+                ActiveTasks = assigned.Count(t => !string.Equals(t.Status, "Completed", StringComparison.OrdinalIgnoreCase)),
+                CompletedTasks = assigned.Count(t => string.Equals(t.Status, "Completed", StringComparison.OrdinalIgnoreCase))
+            };
+        }).ToList();
+
+        var recentOrders = orders.Take(10).Select(o => new
+        {
+            o.Id,
+            o.OrderNumber,
+            o.BookingId,
+            o.Destination,
+            o.ItemsSummary,
+            o.TotalAmount,
+            o.Status,
+            o.PaymentStatus,
+            o.PaymentMethod,
+            o.OrderCategory,
+            o.OrderTime,
+            o.DeliveredAt,
+            GuestName = o.Booking != null ? o.Booking.GuestName : "Guest"
+        }).ToList();
+
+        return Ok(new
+        {
+            summary = new
+            {
+                totalOrders,
+                pendingOrders,
+                inPreparationOrders,
+                deliveredOrders,
+                cancelledOrders,
+                todayOrders,
+                todayRevenue,
+                totalRevenue,
+                directPaidRevenue,
+                roomChargeRevenue,
+                totalMenuItems,
+                availableMenuItems,
+                unavailableMenuItems,
+                vegMenuItems,
+                spicyMenuItems,
+                averagePrepMinutes
+            },
+            orderCategories,
+            menuCategories,
+            staffWorkload,
+            recentOrders
+        });
+    }
+
+    // =========================================================
+    // 6. CHECK ACTIVE STAY IN HOTEL (CHECKED-IN + TODAY COVERED)
     // =========================================================
     [HttpGet("active-stay")]
     [Authorize]
@@ -315,13 +468,13 @@ public class FoodController(
             return Unauthorized();
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = DateOnly.FromDateTime(BdTimeHelper.NowBd());
 
         var activeBooking = await _context.Bookings
             .AsNoTracking()
             .Include(b => b.Room)
             .Where(b => b.UserId == user.Id &&
-                        (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn) &&
+                        b.Status == BookingStatus.CheckedIn &&
                         b.CheckInDate <= today && b.CheckOutDate >= today)
             .OrderByDescending(b => b.CheckInDate)
             .FirstOrDefaultAsync(cancellationToken);
@@ -381,20 +534,20 @@ public class FoodController(
             return Unauthorized();
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = DateOnly.FromDateTime(BdTimeHelper.NowBd());
 
-        // Find active in-house stay
+        // Find active checked-in stay covering today
         var activeBooking = await _context.Bookings
             .Include(b => b.Room)
             .Where(b => b.UserId == user.Id &&
-                        (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn) &&
+                        b.Status == BookingStatus.CheckedIn &&
                         b.CheckInDate <= today && b.CheckOutDate >= today)
             .OrderByDescending(b => b.CheckInDate)
             .FirstOrDefaultAsync(cancellationToken);
 
         if (activeBooking is null)
         {
-            return BadRequest(new { message = "In-room food ordering is exclusively available for guests currently checked in to Hotel Velora." });
+            return BadRequest(new { message = "In-room food ordering is exclusively available for guests who are currently checked in for today's stay." });
         }
 
         var foodIds = request.Items.Select(i => i.FoodId).Distinct().ToList();
@@ -865,7 +1018,7 @@ public class FoodController(
             return Unauthorized();
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = DateOnly.FromDateTime(BdTimeHelper.NowBd());
 
         // Find recent or active bookings for this user
         var userBookings = await _context.Bookings
@@ -877,7 +1030,7 @@ public class FoodController(
             .ToListAsync(cancellationToken);
 
         var activeBooking = userBookings.FirstOrDefault(b =>
-            (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn) &&
+            b.Status == BookingStatus.CheckedIn &&
             b.CheckInDate <= today && b.CheckOutDate >= today) ?? userBookings.FirstOrDefault();
 
         var bookingIds = userBookings.Select(b => b.Id).ToList();
@@ -980,17 +1133,18 @@ public class FoodController(
 
         var tranId = $"SPEND_{activeBooking.Id}_{catCode}_{Guid.NewGuid():N}";
 
+        var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
         var productName = catCode == "ALL"
-            ? $"Hotel Velora - All In-Room Dining ({unpaidOrders.Count} orders)"
-            : $"Hotel Velora - {targetCat} ({unpaidOrders.Count} orders)";
+            ? $"{hotelSettings.HotelName} - All In-Room Dining ({unpaidOrders.Count} orders)"
+            : $"{hotelSettings.HotelName} - {targetCat} ({unpaidOrders.Count} orders)";
 
         var sslResponse = await _sslCommerzService.InitiateCustomPaymentAsync(
             tranId: tranId,
             amount: totalAmount,
             productName: productName,
             customerName: user.FullName,
-            customerEmail: user.Email ?? "guest@velorahotels.com",
-            customerPhone: user.PhoneNumber ?? "01700000000",
+            customerEmail: user.Email ?? hotelSettings.FallbackGuestEmail,
+            customerPhone: user.PhoneNumber ?? hotelSettings.FallbackGuestPhone,
             customValA: activeBooking.Id.ToString(),
             customValB: catCode,
             cancellationToken: cancellationToken
@@ -1040,14 +1194,15 @@ public class FoodController(
         }
 
         var tranId = $"ORDER_{order.Id}";
+        var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
 
         var sslResponse = await _sslCommerzService.InitiateCustomPaymentAsync(
             tranId: tranId,
             amount: order.TotalAmount,
-            productName: $"Hotel Velora - Food Order #{order.OrderNumber}",
+            productName: $"{hotelSettings.HotelName} - Food Order #{order.OrderNumber}",
             customerName: user.FullName,
-            customerEmail: user.Email ?? "guest@velorahotels.com",
-            customerPhone: user.PhoneNumber ?? "01700000000",
+            customerEmail: user.Email ?? hotelSettings.FallbackGuestEmail,
+            customerPhone: user.PhoneNumber ?? hotelSettings.FallbackGuestPhone,
             customValA: order.Id.ToString(),
             customValB: user.Id,
             cancellationToken: cancellationToken
