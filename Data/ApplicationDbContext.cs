@@ -73,6 +73,11 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                 entity.HasKey(d => d.Id);
                 entity.HasIndex(d => d.Code).IsUnique();
                 entity.HasIndex(d => d.Name);
+                entity.HasIndex(d => d.ScopeKey);
+                entity.HasOne(d => d.HeadStaff)
+                    .WithMany()
+                    .HasForeignKey(d => d.HeadStaffId)
+                    .OnDelete(DeleteBehavior.SetNull);
             });
 
             builder.Entity<Designation>(entity =>

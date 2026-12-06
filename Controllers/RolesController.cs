@@ -1,7 +1,6 @@
 using Hotel_Management_System_Backend_dotNet.DTOs.Role;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
-using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -14,33 +13,41 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
     [Authorize(Policy = "AdminOnly")]
     public class RolesController(
         RoleManager<IdentityRole> roleManager,
-        UserManager<ApplicationUser> userManager,
-        IAuditService auditService) : ControllerBase
+        UserManager<ApplicationUser> userManager) : ControllerBase
     {
         private readonly RoleManager<IdentityRole> _roleManager = roleManager;
         private readonly UserManager<ApplicationUser> _userManager = userManager;
-        private readonly IAuditService _auditService = auditService;
-
-        private static readonly HashSet<string> SystemRoles = new(Roles.SystemRoles, StringComparer.OrdinalIgnoreCase);
 
         // GET: api/roles
         [HttpGet]
         public async Task<IActionResult> GetRoles()
         {
-            var identityRoles = await _roleManager.Roles.OrderBy(r => r.Name).ToListAsync();
-            var result = new List<RoleDto>();
+            var canonicalSet = new HashSet<string>(Roles.SystemRoles, StringComparer.OrdinalIgnoreCase);
+            var identityRoles = await _roleManager.Roles
+                .Where(r => r.Name != null)
+                .ToListAsync();
 
-            foreach (var role in identityRoles)
+            var orderedRoles = identityRoles
+                .Where(r => canonicalSet.Contains(r.Name!))
+                .OrderBy(r => Array.FindIndex(Roles.SystemRoles, sr => string.Equals(sr, r.Name, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            var result = new List<RoleDto>(orderedRoles.Count);
+
+            foreach (var role in orderedRoles)
             {
-                var roleName = role.Name ?? string.Empty;
+                var roleName = Roles.NormalizeCanonicalRole(role.Name) ?? role.Name!;
                 var usersInRole = await _userManager.GetUsersInRoleAsync(roleName);
+                var (description, scopeSummary, capabilities) = GetRoleMetadata(roleName);
 
                 result.Add(new RoleDto
                 {
                     Id = role.Id,
                     Name = roleName,
-                    Description = GetDefaultRoleDescription(roleName),
-                    IsSystem = SystemRoles.Contains(roleName),
+                    Description = description,
+                    ScopeSummary = scopeSummary,
+                    Capabilities = capabilities,
+                    IsSystem = true,
                     UsersCount = usersInRole.Count
                 });
             }
@@ -48,143 +55,96 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             return Ok(result);
         }
 
-        // POST: api/roles
-        [HttpPost]
-        public async Task<IActionResult> CreateRole([FromBody] CreateRoleRequestDto dto)
-        {
-            if (!ModelState.IsValid)
-            {
-                return BadRequest(ModelState);
-            }
-
-            var roleName = dto.Name.Trim();
-            if (await _roleManager.RoleExistsAsync(roleName))
-            {
-                return Conflict(new { message = $"Role '{roleName}' already exists." });
-            }
-
-            var role = new IdentityRole(roleName);
-            var result = await _roleManager.CreateAsync(role);
-            if (!result.Succeeded)
-            {
-                return BadRequest(new { message = "Failed to create role.", errors = result.Errors.Select(e => e.Description) });
-            }
-
-            await _auditService.LogAsync(
-                action: "CreateRole",
-                category: "Roles",
-                entityName: "IdentityRole",
-                entityId: role.Id,
-                details: $"Created role '{roleName}'",
-                newValues: new { Name = roleName, Description = dto.Description }
-            );
-
-            return Ok(new { message = "Role created successfully.", id = role.Id, name = roleName });
-        }
-
-        // PUT: api/roles/{id}
-        [HttpPut("{id}")]
-        public async Task<IActionResult> UpdateRole(string id, [FromBody] UpdateRoleRequestDto dto)
-        {
-            if (!ModelState.IsValid)
-            {
-                return BadRequest(ModelState);
-            }
-
-            var role = await _roleManager.FindByIdAsync(id);
-            if (role == null)
-            {
-                return NotFound(new { message = $"Role with ID '{id}' was not found." });
-            }
-
-            var oldName = role.Name ?? string.Empty;
-            if (SystemRoles.Contains(oldName))
-            {
-                return BadRequest(new { message = $"System role '{oldName}' cannot be renamed." });
-            }
-
-            var newName = dto.Name.Trim();
-            if (!string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase))
-            {
-                if (await _roleManager.RoleExistsAsync(newName))
-                {
-                    return Conflict(new { message = $"Role name '{newName}' already exists." });
-                }
-
-                role.Name = newName;
-                var result = await _roleManager.UpdateAsync(role);
-                if (!result.Succeeded)
-                {
-                    return BadRequest(new { message = "Failed to update role.", errors = result.Errors.Select(e => e.Description) });
-                }
-
-                await _auditService.LogAsync(
-                    action: "UpdateRole",
-                    category: "Roles",
-                    entityName: "IdentityRole",
-                    entityId: id,
-                    details: $"Renamed role from '{oldName}' to '{newName}'",
-                    oldValues: new { Name = oldName },
-                    newValues: new { Name = newName, Description = dto.Description }
-                );
-            }
-
-            return Ok(new { message = "Role updated successfully." });
-        }
-
-        // DELETE: api/roles/{id}
-        [HttpDelete("{id}")]
-        public async Task<IActionResult> DeleteRole(string id)
-        {
-            var role = await _roleManager.FindByIdAsync(id);
-            if (role == null)
-            {
-                return NotFound(new { message = $"Role with ID '{id}' was not found." });
-            }
-
-            var roleName = role.Name ?? string.Empty;
-            if (SystemRoles.Contains(roleName))
-            {
-                return BadRequest(new { message = $"System role '{roleName}' cannot be deleted." });
-            }
-
-            var usersInRole = await _userManager.GetUsersInRoleAsync(roleName);
-            if (usersInRole.Count > 0)
-            {
-                return BadRequest(new { message = $"Cannot delete role '{roleName}' because {usersInRole.Count} user(s) are assigned to it. Reassign these users first." });
-            }
-
-            var result = await _roleManager.DeleteAsync(role);
-            if (!result.Succeeded)
-            {
-                return BadRequest(new { message = "Failed to delete role.", errors = result.Errors.Select(e => e.Description) });
-            }
-
-            await _auditService.LogAsync(
-                action: "DeleteRole",
-                category: "Roles",
-                entityName: "IdentityRole",
-                entityId: id,
-                details: $"Deleted role '{roleName}'",
-                oldValues: new { Name = roleName }
-            );
-
-            return Ok(new { message = $"Role '{roleName}' deleted successfully." });
-        }
-
-        private static string GetDefaultRoleDescription(string roleName)
+        private static (string Description, string ScopeSummary, List<string> Capabilities) GetRoleMetadata(string roleName)
         {
             return roleName switch
             {
-                Roles.SuperAdmin => "Full unrestricted system access across all PMS modules, security settings, and administrators.",
-                Roles.Admin => "Hotel administrator with authority across operations, HR, finance, and role assignments (excluding SuperAdmin).",
-                Roles.FrontDeskManager => "Front Desk Manager overseeing reservations, arrivals, departures, walk-in bookings, billing, and cashier operations.",
-                Roles.HotelServiceManager => "Hotel Service Manager overseeing housekeeping, lost & found, maintenance, department inventory, and task assignments.",
-                Roles.RestaurantManager => "Restaurant Manager overseeing dining menus, room service orders, kitchen inventory, and department staff tasks.",
-                Roles.FinanceManager => "Finance Manager overseeing income & expense ledgers, department fund request approvals, revenue reports, and staff salary payroll.",
-                Roles.Staff => "Operational hotel staff member scoped to their assigned department and assigned task queue.",
-                Roles.Guest => "Public hotel guest portal for reservations, in-room dining, folios, reviews, and profile management.",
-                _ => $"Role for {roleName}."
+                Roles.SuperAdmin => (
+                    "Full unrestricted system authority across all PMS modules, security policies, server logs, and SuperAdmin accounts.",
+                    "Global (All Modules & Security)",
+                    [
+                        "Full Dashboard & Analytics",
+                        "Users, Roles & SuperAdmin Governance",
+                        "Staff, Departments & Designations CRUD",
+                        "Server, Client & Audit Logs",
+                        "All Operational & Finance Modules"
+                    ]
+                ),
+                Roles.Admin => (
+                    "Hotel administrator overseeing daily operations, HR directory, finance, rooms, offers, and staff accounts (excluding SuperAdmin).",
+                    "Global Operations (Excludes SuperAdmin Accounts)",
+                    [
+                        "Executive Dashboard & System Settings",
+                        "Staff, Departments & Designations CRUD",
+                        "User Accounts & Non-SuperAdmin Role Assignment",
+                        "Rooms, Rates, Gallery & Promotional Offers",
+                        "Full Access Across All Department Queues"
+                    ]
+                ),
+                Roles.FrontDeskManager => (
+                    "Front Desk Manager supervising reservations, arrivals, departures, cashier drawer, guests, folios, and Front Desk staff.",
+                    "Department Scope: FrontDesk",
+                    [
+                        "Front Desk Dashboard, Calendar & Walk-In Bookings",
+                        "Arrivals Check-In, Check-Out & Room Transfers",
+                        "Cashier Operations, Guest Folios & Billing",
+                        "Guest Directory & Public Contact Inquiries",
+                        "View Front Desk Staff & Assign Front Desk Tasks"
+                    ]
+                ),
+                Roles.HotelServiceManager => (
+                    "Hotel Service Manager overseeing housekeeping rooms, lost & found, maintenance work orders, and HotelService staff.",
+                    "Department Scopes: Housekeeping & Maintenance",
+                    [
+                        "Housekeeping Dashboard, Inspections & Lost & Found",
+                        "Maintenance Dashboard & Work Orders",
+                        "HotelService Inventory & Fund Requests",
+                        "View Housekeeping & Maintenance Staff",
+                        "Assign Cleaning & Repair Tasks"
+                    ]
+                ),
+                Roles.RestaurantManager => (
+                    "Restaurant Manager overseeing dining menus, room service orders, kitchen stock, and F&B staff.",
+                    "Department Scope: Restaurant",
+                    [
+                        "Restaurant Dashboard & Room Service Orders",
+                        "Food Menu Catalog Management",
+                        "Restaurant Inventory & Fund Requests",
+                        "View Restaurant Staff & Assign Kitchen/F&B Tasks"
+                    ]
+                ),
+                Roles.FinanceManager => (
+                    "Finance Manager controlling income & expense ledgers, fund approvals, guest billing, revenue reports, and staff payroll.",
+                    "Department Scope: Finance",
+                    [
+                        "Finance Dashboard & Income/Expense Ledgers",
+                        "Approve & Disburse Department Fund Requests",
+                        "Staff Payroll Processing & Salary History",
+                        "Guest Billing Folios, Revenue & Reports",
+                        "View Finance Department Staff"
+                    ]
+                ),
+                Roles.Staff => (
+                    "Operational hotel employee scoped strictly to their assigned department workspace, assigned tasks, and personal HR profile.",
+                    "Department Scope: Assigned Department Only",
+                    [
+                        "Assigned Department Workspace (FrontDesk / Housekeeping / Maintenance / Restaurant)",
+                        "Department Inventory Stock Views & Consumption",
+                        "My Assigned Tasks & Status Updates",
+                        "Personal Notifications & Self-Service Staff Profile"
+                    ]
+                ),
+                Roles.Guest => (
+                    "Public hotel guest account for browsing rooms, online reservations, in-room dining orders, invoices, and reviews.",
+                    "Public Guest Portal Only",
+                    [
+                        "Online Room Search & Reservations",
+                        "SSLCommerz Booking Payments & Cancellations",
+                        "In-House Food Orders & Stay Reviews",
+                        "Guest Profile & Preferences"
+                    ]
+                ),
+                _ => ($"System role for {roleName}.", "Standard", [])
             };
         }
     }

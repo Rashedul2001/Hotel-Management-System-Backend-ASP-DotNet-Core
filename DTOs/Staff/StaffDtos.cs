@@ -16,8 +16,11 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
         public string? DepartmentId { get; set; }
         public string? DepartmentName { get; set; }
         public string? DepartmentCode { get; set; }
+        public string? DepartmentScope { get; set; }
         public string? DesignationId { get; set; }
         public string? DesignationTitle { get; set; }
+        public string? DesignationLevel { get; set; }
+        public string? DesignationDefaultRole { get; set; }
         public string EmploymentType { get; set; } = "Full-time";
         public string Status { get; set; } = "Active";
         public DateTime HireDate { get; set; }
@@ -27,6 +30,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
         public decimal BonusAllowance { get; set; }
         public decimal Deductions { get; set; }
         public decimal NetSalary { get; set; }
+        public bool IsSalaryRedacted { get; set; }
         public string PaymentMethod { get; set; } = "BankTransfer";
         public string? BankName { get; set; }
         public string? BankAccountNumber { get; set; }
@@ -38,6 +42,8 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
         public string? Notes { get; set; }
         public string? UserId { get; set; }
         public string? UserEmail { get; set; }
+        public string? UserFullName { get; set; }
+        public bool HasPortalAccess { get; set; }
         public List<string> Roles { get; set; } = new();
         public bool IsAccountActive { get; set; } = true;
         public bool IsProtectedSuperAdmin { get; set; }
@@ -95,6 +101,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
         public string? Role { get; set; }
         public string? Password { get; set; }
         public bool CreateUserAccount { get; set; } = true;
+        public bool UnlinkUser { get; set; } = false;
     }
 
     public class UpdateStaffStatusDto
@@ -106,7 +113,12 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
     public class UpdateStaffShiftDto
     {
         [Required]
-        public string Shift { get; set; } = "Morning (07:00 - 15:30)";
+        public string Shift { get; set; } = "Morning (7:00 AM - 3:30 PM)";
+    }
+
+    public class LinkStaffUserDto
+    {
+        public string? UserId { get; set; }
     }
 
     public class StaffSummaryDto

@@ -123,7 +123,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var attendants = await _context.StaffMembers
                 .AsNoTracking()
                 .Include(s => s.Department)
-                .Where(s => s.Department != null && s.Department.Name.Contains("Housekeeping") && s.Status == "Active")
+                .Where(s => s.Department != null &&
+                            (s.Department.ScopeKey == DepartmentScopes.Housekeeping ||
+                             s.Department.Name.Contains("Housekeeping")) &&
+                            s.Status == "Active")
                 .Select(s => new
                 {
                     s.Id,
@@ -710,7 +713,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .AsNoTracking()
                 .Include(s => s.Department)
                 .Where(s => s.Department != null &&
-                            (s.Department.Name.Contains("Housekeeping") || s.Department.Name.Contains("Hotel")) &&
+                            (s.Department.ScopeKey == DepartmentScopes.Housekeeping ||
+                             s.Department.Name.Contains("Housekeeping") ||
+                             s.Department.Name.Contains("Hotel")) &&
                             s.Status == "Active")
                 .OrderBy(s => s.FirstName)
                 .Select(s => new

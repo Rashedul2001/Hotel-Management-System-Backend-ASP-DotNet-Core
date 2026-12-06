@@ -14,8 +14,12 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.UserManagement
         public string? DepartmentId { get; set; }
         public string? DepartmentName { get; set; }
         public string? DepartmentCode { get; set; }
+        public string? DepartmentScope { get; set; }
         public string? LinkedStaffId { get; set; }
         public string? LinkedStaffCode { get; set; }
+        public string? LinkedStaffName { get; set; }
+        public string? LinkedStaffStatus { get; set; }
+        public string? DesignationId { get; set; }
         public string? DesignationTitle { get; set; }
         public bool IsProtectedSuperAdmin { get; set; }
         public bool IsActive { get; set; }
@@ -48,7 +52,11 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.UserManagement
 
         public string? DepartmentId { get; set; }
 
+        public string? DesignationId { get; set; }
+
         public string? LinkedStaffId { get; set; }
+
+        public bool CreateStaffProfile { get; set; } = false;
 
         public bool IsActive { get; set; } = true;
     }
@@ -69,7 +77,11 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.UserManagement
 
         public string? DepartmentId { get; set; }
 
+        public string? DesignationId { get; set; }
+
         public string? LinkedStaffId { get; set; }
+
+        public bool UnlinkStaff { get; set; } = false;
 
         public bool IsActive { get; set; } = true;
     }

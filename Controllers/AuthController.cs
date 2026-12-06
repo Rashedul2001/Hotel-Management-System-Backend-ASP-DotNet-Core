@@ -832,10 +832,23 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var hasPassword =
                 await _userManager.HasPasswordAsync(user);
 
-            var departmentName = await _dbContext.Departments
-                .Where(d => d.Id == user.DepartmentId)
-                .Select(d => d.Name)
-                .FirstOrDefaultAsync();
+            var userDept = user.DepartmentId != null
+                ? await _dbContext.Departments
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(d => d.Id == user.DepartmentId)
+                : null;
+
+            var linkedStaff = await _dbContext.StaffMembers
+                .AsNoTracking()
+                .Include(s => s.Department)
+                .Include(s => s.Designation)
+                .FirstOrDefaultAsync(s => s.UserId == user.Id);
+
+            var effectiveDept = userDept ?? linkedStaff?.Department;
+            var deptScope = effectiveDept != null
+                ? Entities.Authorization.DepartmentScopes.Normalize(
+                    !string.IsNullOrWhiteSpace(effectiveDept.ScopeKey) ? effectiveDept.ScopeKey : effectiveDept.Name)
+                : null;
 
             return new
             {
@@ -846,8 +859,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     user.ProfilePictureUrl,
                 hasPassword,
                 roles,
-                departmentId = user.DepartmentId,
-                department = departmentName,
+                departmentId = effectiveDept?.Id,
+                department = effectiveDept?.Name,
+                departmentCode = effectiveDept?.Code,
+                departmentScope = deptScope,
+                staffId = linkedStaff?.Id,
+                staffCode = linkedStaff?.StaffCode,
+                designationTitle = linkedStaff?.Designation?.Title,
                 providers =
                     logins
                         .Select(login => login.LoginProvider)

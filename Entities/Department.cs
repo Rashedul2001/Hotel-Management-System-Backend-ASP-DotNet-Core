@@ -19,6 +19,14 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         [MaxLength(500)]
         public string? Description { get; set; }
 
+        [MaxLength(40)]
+        public string ScopeKey { get; set; } = "General"; // Management, FrontDesk, Housekeeping, Maintenance, Restaurant, Finance, General
+
+        [MaxLength(100)]
+        public string? HeadStaffId { get; set; }
+
+        public StaffMember? HeadStaff { get; set; }
+
         [MaxLength(100)]
         public string? HeadOfDepartment { get; set; }
 

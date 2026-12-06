@@ -8,7 +8,8 @@ public static class SuperAdminSeeder
 {
     public static async Task SeedAsync(IConfiguration configuration,
         UserManager<ApplicationUser> userManager,
-        RoleManager<IdentityRole> roleManager)
+        RoleManager<IdentityRole> roleManager,
+        ApplicationDbContext? dbContext = null)
     {
         var superAdminEmail = configuration["SuperAdmin:Email"];
         var superAdminPassword = configuration["SuperAdmin:Password"];
@@ -69,8 +70,15 @@ public static class SuperAdminSeeder
                 );
             }
         }
-        
 
-
+        if (dbContext != null && string.IsNullOrWhiteSpace(superAdmin.DepartmentId))
+        {
+            var mgtDept = dbContext.Departments.FirstOrDefault(d => d.Code == "MGT");
+            if (mgtDept != null)
+            {
+                superAdmin.DepartmentId = mgtDept.Id;
+                await userManager.UpdateAsync(superAdmin);
+            }
+        }
     }
 }

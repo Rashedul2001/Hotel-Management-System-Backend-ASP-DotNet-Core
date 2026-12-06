@@ -567,6 +567,12 @@ builder
         Roles.Admin,
         Roles.FrontDeskManager
     ))
+    .AddPolicy("FrontDeskOperationsAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FrontDeskManager,
+        Roles.Staff
+    ))
     .AddPolicy("HotelServiceAccess", policy => policy.RequireRole(
         Roles.SuperAdmin,
         Roles.Admin,
@@ -633,7 +639,7 @@ using (var scope = app.Services.CreateScope())
     var context = services.GetRequiredService<ApplicationDbContext>();
 
     await RoleSeeder.SeedAsync(roleManager, userManager, context);
-    await SuperAdminSeeder.SeedAsync(builder.Configuration, userManager, roleManager);
+    await SuperAdminSeeder.SeedAsync(builder.Configuration, userManager, roleManager, context);
 
     if (app.Environment.IsDevelopment())
     {

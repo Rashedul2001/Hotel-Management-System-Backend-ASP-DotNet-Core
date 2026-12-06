@@ -458,6 +458,10 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("HeadStaffId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
@@ -474,6 +478,11 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<string>("ScopeKey")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -482,7 +491,11 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.HasIndex("Code")
                         .IsUnique();
 
+                    b.HasIndex("HeadStaffId");
+
                     b.HasIndex("Name");
+
+                    b.HasIndex("ScopeKey");
 
                     b.ToTable("Departments");
                 });
@@ -498,6 +511,15 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("DefaultRole")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("DefaultShift")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<string>("DepartmentId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -505,6 +527,9 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Property<string>("Description")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
 
                     b.Property<string>("Level")
                         .HasMaxLength(50)
@@ -2201,6 +2226,16 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Navigation("Room");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.Department", b =>
+                {
+                    b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.StaffMember", "HeadStaff")
+                        .WithMany()
+                        .HasForeignKey("HeadStaffId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("HeadStaff");
                 });
 
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.Designation", b =>

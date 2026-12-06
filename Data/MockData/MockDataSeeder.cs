@@ -779,148 +779,32 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 
 		private static async Task SeedStaffAndDepartmentsAsync(ApplicationDbContext context, UserManager<ApplicationUser>? userManager)
 		{
-			if (await context.Departments.AnyAsync())
+			if (await context.StaffMembers.AnyAsync())
 			{
 				return;
 			}
 
-			// 1. Departments
-			var departments = new List<Department>
+			var departments = await context.Departments.ToListAsync();
+			var designations = await context.Designations.ToListAsync();
+
+			var deptFd = departments.FirstOrDefault(d => d.Code == "FDO" || d.Code == "FD");
+			var deptHk = departments.FirstOrDefault(d => d.Code == "HKP" || d.Code == "HK");
+			var deptMnt = departments.FirstOrDefault(d => d.Code == "MNT");
+			var deptFb = departments.FirstOrDefault(d => d.Code == "FNB" || d.Code == "FB");
+			var deptFin = departments.FirstOrDefault(d => d.Code == "FIN");
+			var deptHr = departments.FirstOrDefault(d => d.Code == "HR");
+			var deptAdm = departments.FirstOrDefault(d => d.Code == "ADM");
+			var deptMgt = departments.FirstOrDefault(d => d.Code == "MGT");
+
+			if (deptFd is null || deptHk is null || deptMnt is null || deptFb is null || deptFin is null || deptHr is null || deptAdm is null || deptMgt is null)
 			{
-				new()
-				{
-					Name = "Front Desk",
-					Code = "FD",
-					Description = "Guest reception, check-in/out, concierge, and room allocations.",
-					HeadOfDepartment = "Eleanor Vance",
-					Email = "frontdesk@velora.com",
-					Phone = "+880 1711-000101",
-					Location = "Ground Floor, Lobby West",
-					Budget = 850000m,
-					IsActive = true
-				},
-				new()
-				{
-					Name = "Housekeeping",
-					Code = "HK",
-					Description = "Guest room turnover, deep cleaning, laundry, and linen inventory.",
-					HeadOfDepartment = "Martha Stewart",
-					Email = "housekeeping@velora.com",
-					Phone = "+880 1711-000102",
-					Location = "Ground Floor Service Wing",
-					Budget = 1200000m,
-					IsActive = true
-				},
-				new()
-				{
-					Name = "Maintenance & Engineering",
-					Code = "MNT",
-					Description = "HVAC, plumbing, electrical, and physical facility repairs.",
-					HeadOfDepartment = "Tariqul Islam",
-					Email = "maintenance@velora.com",
-					Phone = "+880 1711-000103",
-					Location = "Basement B1 Technical Suite",
-					Budget = 950000m,
-					IsActive = true
-				},
-				new()
-				{
-					Name = "Food & Beverage",
-					Code = "FB",
-					Description = "The Velora Bistro, room service dining, and artisanal cafe.",
-					HeadOfDepartment = "Anton Rossi",
-					Email = "dining@velora.com",
-					Phone = "+880 1711-000104",
-					Location = "Level 1 Restaurant & Kitchen",
-					Budget = 1500000m,
-					IsActive = true
-				},
-				new()
-				{
-					Name = "Finance & Accounting",
-					Code = "FIN",
-					Description = "Hotel financial ledger, cashier auditing, payroll, and invoices.",
-					HeadOfDepartment = "Farhana Yasmin",
-					Email = "finance@velora.com",
-					Phone = "+880 1711-000105",
-					Location = "Level 3 Admin Wing, Suite 302",
-					Budget = 600000m,
-					IsActive = true
-				},
-				new()
-				{
-					Name = "Human Resources",
-					Code = "HR",
-					Description = "Staff recruitment, onboarding, training, and employee relations.",
-					HeadOfDepartment = "Kamal Uddin",
-					Email = "hr@velora.com",
-					Phone = "+880 1711-000106",
-					Location = "Level 3 Admin Wing, Suite 305",
-					Budget = 450000m,
-					IsActive = true
-				},
-				new()
-				{
-					Name = "Administration & IT",
-					Code = "ADM",
-					Description = "PMS systems, network infrastructure, cybersecurity, and hardware.",
-					HeadOfDepartment = "Sabbir Ahmed",
-					Email = "it@velora.com",
-					Phone = "+880 1711-000107",
-					Location = "Level 3 Server Room & IT Office",
-					Budget = 750000m,
-					IsActive = true
-				},
-				new()
-				{
-					Name = "Executive Management",
-					Code = "MGT",
-					Description = "General hotel operations leadership, strategy, and guest satisfaction.",
-					HeadOfDepartment = "MD Rashedul Hasan",
-					Email = "gm@velora.com",
-					Phone = "+880 1711-000108",
-					Location = "Level 4 Penthouse Executive Suite",
-					Budget = 2500000m,
-					IsActive = true
-				}
-			};
+				return;
+			}
 
-			await context.Departments.AddRangeAsync(departments);
-			await context.SaveChangesAsync();
+			string? FindDesig(string title) =>
+				designations.FirstOrDefault(d => string.Equals(d.Title, title, StringComparison.OrdinalIgnoreCase))?.Id;
 
-			var deptFd = departments.First(d => d.Code == "FD");
-			var deptHk = departments.First(d => d.Code == "HK");
-			var deptMnt = departments.First(d => d.Code == "MNT");
-			var deptFb = departments.First(d => d.Code == "FB");
-			var deptFin = departments.First(d => d.Code == "FIN");
-			var deptHr = departments.First(d => d.Code == "HR");
-			var deptAdm = departments.First(d => d.Code == "ADM");
-			var deptMgt = departments.First(d => d.Code == "MGT");
-
-			// 2. Designations
-			var designations = new List<Designation>
-			{
-				new() { Title = "Front Desk Manager", DepartmentId = deptFd.Id, Level = "Executive", BaseSalary = 65000m, Description = "Oversees daily check-in operations and guest service." },
-				new() { Title = "Senior Receptionist", DepartmentId = deptFd.Id, Level = "Senior", BaseSalary = 42000m, Description = "Handles arrivals, reservations, and billing." },
-				new() { Title = "Night Auditor", DepartmentId = deptFd.Id, Level = "Mid-Level", BaseSalary = 40000m, Description = "Balances daily accounts and manages overnight desk." },
-				new() { Title = "Executive Housekeeper", DepartmentId = deptHk.Id, Level = "Management", BaseSalary = 58000m, Description = "Manages housekeeping supervisors, linens, and room readiness." },
-				new() { Title = "Floor Supervisor", DepartmentId = deptHk.Id, Level = "Senior", BaseSalary = 38000m, Description = "Inspects cleaned suites and manages floor assignments." },
-				new() { Title = "Room Attendant", DepartmentId = deptHk.Id, Level = "Entry", BaseSalary = 28000m, Description = "Executes room cleaning, turns, and amenity restocking." },
-				new() { Title = "Chief Maintenance Engineer", DepartmentId = deptMnt.Id, Level = "Management", BaseSalary = 70000m, Description = "Maintains all hotel facilities, generators, and HVAC systems." },
-				new() { Title = "HVAC & Electrical Technician", DepartmentId = deptMnt.Id, Level = "Senior", BaseSalary = 45000m, Description = "Servicing air conditioners, power, and lighting." },
-				new() { Title = "Executive Chef", DepartmentId = deptFb.Id, Level = "Management", BaseSalary = 80000m, Description = "Leads culinary team and creates banquet & dining menus." },
-				new() { Title = "F&B Operations Supervisor", DepartmentId = deptFb.Id, Level = "Senior", BaseSalary = 42000m, Description = "Supervises restaurant seating, buffet, and room dining orders." },
-				new() { Title = "Financial Controller", DepartmentId = deptFin.Id, Level = "Executive", BaseSalary = 85000m, Description = "Manages hotel cash flows, vendor disbursements, and P&L." },
-				new() { Title = "Staff Accountant", DepartmentId = deptFin.Id, Level = "Mid-Level", BaseSalary = 48000m, Description = "Daily cashier reconciliation, folios, and banking." },
-				new() { Title = "HR Manager", DepartmentId = deptHr.Id, Level = "Management", BaseSalary = 62000m, Description = "Employee hiring, payroll verification, and disputes." },
-				new() { Title = "IT Systems Specialist", DepartmentId = deptAdm.Id, Level = "Senior", BaseSalary = 58000m, Description = "Maintains PMS software, guest WiFi, and server uptime." },
-				new() { Title = "General Manager", DepartmentId = deptMgt.Id, Level = "Executive", BaseSalary = 140000m, Description = "Directs hotel business strategy and guest experience." }
-			};
-
-			await context.Designations.AddRangeAsync(designations);
-			await context.SaveChangesAsync();
-
-			// 3. Staff Members
+			// Staff Members
 			var adminUser = await context.Users.FirstOrDefaultAsync(u => u.Email == "admin@velora.com" || u.Email == "rashedul.cse@gmail.com");
 
 			var staffMembers = new List<StaffMember>
@@ -933,10 +817,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "eleanor.vance@velora.com",
 					Phone = "+880 1711-200101",
 					DepartmentId = deptFd.Id,
-					DesignationId = designations.First(d => d.Title == "Front Desk Manager").Id,
+					DesignationId = FindDesig("Front Desk Manager"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "Morning (07:00 - 15:30)",
+					Shift = "Morning (7:00 AM - 3:30 PM)",
 					Salary = 65000m,
 					HireDate = DateTime.UtcNow.AddMonths(-18),
 					EmergencyContact = "Arthur Vance (Brother)",
@@ -951,10 +835,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "liam.c@velora.com",
 					Phone = "+880 1822-300102",
 					DepartmentId = deptFd.Id,
-					DesignationId = designations.First(d => d.Title == "Senior Receptionist").Id,
+					DesignationId = FindDesig("Senior Receptionist"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "Evening (15:00 - 23:30)",
+					Shift = "Evening (3:00 PM - 11:30 PM)",
 					Salary = 42000m,
 					HireDate = DateTime.UtcNow.AddMonths(-10),
 					EmergencyContact = "Nasrin Chowdhury (Spouse)",
@@ -969,10 +853,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "tanvir.night@velora.com",
 					Phone = "+880 1933-400103",
 					DepartmentId = deptFd.Id,
-					DesignationId = designations.First(d => d.Title == "Night Auditor").Id,
+					DesignationId = FindDesig("Night Auditor"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "Night (23:00 - 07:30)",
+					Shift = "Night (11:00 PM - 7:30 AM)",
 					Salary = 40000m,
 					HireDate = DateTime.UtcNow.AddMonths(-6),
 					EmergencyContact = "Rafiq Ahmed (Father)",
@@ -987,10 +871,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "martha.s@velora.com",
 					Phone = "+880 1744-500104",
 					DepartmentId = deptHk.Id,
-					DesignationId = designations.First(d => d.Title == "Executive Housekeeper").Id,
+					DesignationId = FindDesig("Executive Housekeeper"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "Morning (07:00 - 15:30)",
+					Shift = "Morning (7:00 AM - 3:30 PM)",
 					Salary = 58000m,
 					HireDate = DateTime.UtcNow.AddMonths(-24),
 					EmergencyContact = "George Stewart (Husband)",
@@ -1005,10 +889,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "rina.akter@velora.com",
 					Phone = "+880 1755-600105",
 					DepartmentId = deptHk.Id,
-					DesignationId = designations.First(d => d.Title == "Floor Supervisor").Id,
+					DesignationId = FindDesig("Floor Supervisor"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "Morning (07:00 - 15:30)",
+					Shift = "Morning (7:00 AM - 3:30 PM)",
 					Salary = 38000m,
 					HireDate = DateTime.UtcNow.AddMonths(-14),
 					EmergencyContact = "Kabir Hossain (Brother)",
@@ -1023,10 +907,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "fatema.hk@velora.com",
 					Phone = "+880 1666-700106",
 					DepartmentId = deptHk.Id,
-					DesignationId = designations.First(d => d.Title == "Room Attendant").Id,
+					DesignationId = FindDesig("Room Attendant"),
 					EmploymentType = "Full-time",
 					Status = "On Leave",
-					Shift = "Morning (07:00 - 15:30)",
+					Shift = "Morning (7:00 AM - 3:30 PM)",
 					Salary = 28000m,
 					HireDate = DateTime.UtcNow.AddMonths(-8),
 					EmergencyContact = "Abdul Jalil (Father)",
@@ -1041,10 +925,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "tariqul.mnt@velora.com",
 					Phone = "+880 1777-800107",
 					DepartmentId = deptMnt.Id,
-					DesignationId = designations.First(d => d.Title == "Chief Maintenance Engineer").Id,
+					DesignationId = FindDesig("Chief Maintenance Engineer"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "General (09:00 - 18:00)",
+					Shift = "General (9:00 AM - 6:00 PM)",
 					Salary = 70000m,
 					HireDate = DateTime.UtcNow.AddMonths(-20),
 					EmergencyContact = "Sabina Islam (Wife)",
@@ -1059,10 +943,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "zubair.tech@velora.com",
 					Phone = "+880 1888-900108",
 					DepartmentId = deptMnt.Id,
-					DesignationId = designations.First(d => d.Title == "HVAC & Electrical Technician").Id,
+					DesignationId = FindDesig("HVAC & Electrical Technician"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "Evening (15:00 - 23:30)",
+					Shift = "Evening (3:00 PM - 11:30 PM)",
 					Salary = 45000m,
 					HireDate = DateTime.UtcNow.AddMonths(-11),
 					EmergencyContact = "Hasan Ali (Father)",
@@ -1077,10 +961,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "chef.anton@velora.com",
 					Phone = "+880 1799-000109",
 					DepartmentId = deptFb.Id,
-					DesignationId = designations.First(d => d.Title == "Executive Chef").Id,
+					DesignationId = FindDesig("Executive Chef"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "General (09:00 - 18:00)",
+					Shift = "General (9:00 AM - 6:00 PM)",
 					Salary = 80000m,
 					HireDate = DateTime.UtcNow.AddMonths(-16),
 					EmergencyContact = "Elena Rossi (Sister)",
@@ -1095,10 +979,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "farhana.fin@velora.com",
 					Phone = "+880 1711-999201",
 					DepartmentId = deptFin.Id,
-					DesignationId = designations.First(d => d.Title == "Financial Controller").Id,
+					DesignationId = FindDesig("Financial Controller"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "General (09:00 - 18:00)",
+					Shift = "General (9:00 AM - 6:00 PM)",
 					Salary = 85000m,
 					HireDate = DateTime.UtcNow.AddMonths(-22),
 					EmergencyContact = "Mahmudur Rahman (Spouse)",
@@ -1113,10 +997,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "kamal.hr@velora.com",
 					Phone = "+880 1811-888301",
 					DepartmentId = deptHr.Id,
-					DesignationId = designations.First(d => d.Title == "HR Manager").Id,
+					DesignationId = FindDesig("HR Manager"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "General (09:00 - 18:00)",
+					Shift = "General (9:00 AM - 6:00 PM)",
 					Salary = 62000m,
 					HireDate = DateTime.UtcNow.AddMonths(-15),
 					EmergencyContact = "Shahnaz Kamal (Wife)",
@@ -1131,10 +1015,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "sabbir.it@velora.com",
 					Phone = "+880 1911-777401",
 					DepartmentId = deptAdm.Id,
-					DesignationId = designations.First(d => d.Title == "IT Systems Specialist").Id,
+					DesignationId = FindDesig("IT Systems Specialist"),
 					EmploymentType = "Full-time",
 					Status = "Probation",
-					Shift = "General (09:00 - 18:00)",
+					Shift = "General (9:00 AM - 6:00 PM)",
 					Salary = 58000m,
 					HireDate = DateTime.UtcNow.AddMonths(-2),
 					EmergencyContact = "Nazmul Ahmed (Brother)",
@@ -1149,10 +1033,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 					Email = "rashedul.cse@gmail.com",
 					Phone = "+880 1700-111222",
 					DepartmentId = deptMgt.Id,
-					DesignationId = designations.First(d => d.Title == "General Manager").Id,
+					DesignationId = FindDesig("General Manager"),
 					EmploymentType = "Full-time",
 					Status = "Active",
-					Shift = "General (09:00 - 18:00)",
+					Shift = "General (9:00 AM - 6:00 PM)",
 					Salary = 140000m,
 					HireDate = DateTime.UtcNow.AddMonths(-30),
 					UserId = adminUser?.Id,
@@ -1163,6 +1047,29 @@ namespace Hotel_Management_System_Backend_dotNet.Data.MockData
 			};
 
 			await context.StaffMembers.AddRangeAsync(staffMembers);
+
+			// Assign HeadStaffId + HeadOfDepartment cleanly
+			var headPairs = new (Department Dept, string StaffCode)[]
+			{
+				(deptFd, "STF-1001"),
+				(deptHk, "STF-1004"),
+				(deptMnt, "STF-1007"),
+				(deptFb, "STF-1009"),
+				(deptFin, "STF-1010"),
+				(deptHr, "STF-1011"),
+				(deptAdm, "STF-1012"),
+				(deptMgt, "STF-1013")
+			};
+
+			foreach (var (dept, code) in headPairs)
+			{
+				var head = staffMembers.FirstOrDefault(s => s.StaffCode == code);
+				if (head != null)
+				{
+					dept.HeadStaffId = head.Id;
+					dept.HeadOfDepartment = head.FullName;
+				}
+			}
 
 			// Link admin user to MGT department
 			if (adminUser != null)

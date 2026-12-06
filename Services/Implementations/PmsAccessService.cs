@@ -37,12 +37,17 @@ public sealed class PmsAccessService(
         var roles = (await _userManager.GetRolesAsync(user)).ToList();
         var linkedStaff = await _dbContext.StaffMembers
             .Include(s => s.Department)
+            .Include(s => s.Designation)
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.UserId == user.Id, cancellationToken);
 
+        var effectiveDept = user.Department ?? linkedStaff?.Department;
         var deptId = user.DepartmentId ?? linkedStaff?.DepartmentId;
-        var deptName = user.Department?.Name ?? linkedStaff?.Department?.Name;
-        var deptCode = user.Department?.Code ?? linkedStaff?.Department?.Code;
+        var deptName = effectiveDept?.Name;
+        var deptCode = effectiveDept?.Code;
+        var deptScope = !string.IsNullOrWhiteSpace(effectiveDept?.ScopeKey)
+            ? DepartmentScopes.Normalize(effectiveDept.ScopeKey)
+            : DepartmentScopes.Normalize(deptName);
 
         bool HasRole(string roleName) => roles.Any(r => string.Equals(r, roleName, StringComparison.OrdinalIgnoreCase));
 
@@ -57,7 +62,9 @@ public sealed class PmsAccessService(
             DepartmentId: deptId,
             DepartmentName: deptName,
             DepartmentCode: deptCode,
+            DepartmentScope: deptScope,
             LinkedStaffId: linkedStaff?.Id,
+            DesignationTitle: linkedStaff?.Designation?.Title,
             IsSuperAdmin: isSuperAdmin,
             IsAdmin: isAdmin,
             IsFrontDeskManager: HasRole(Roles.FrontDeskManager),
@@ -99,30 +106,15 @@ public sealed class PmsAccessService(
 
     public string NormalizeInventoryScope(string? rawScopeOrDepartmentName)
     {
-        var raw = (rawScopeOrDepartmentName ?? string.Empty).Trim();
-        if (string.IsNullOrEmpty(raw)) return "HotelService";
-
-        if (raw.Contains("Restaurant", StringComparison.OrdinalIgnoreCase) ||
-            raw.Contains("Food", StringComparison.OrdinalIgnoreCase) ||
-            raw.Contains("Kitchen", StringComparison.OrdinalIgnoreCase) ||
-            raw.Contains("Beverage", StringComparison.OrdinalIgnoreCase) ||
-            raw.Contains("F&B", StringComparison.OrdinalIgnoreCase))
+        var normalized = DepartmentScopes.Normalize(rawScopeOrDepartmentName);
+        return normalized switch
         {
-            return "Restaurant";
-        }
-
-        if (raw.Contains("Front", StringComparison.OrdinalIgnoreCase) ||
-            raw.Contains("Concierge", StringComparison.OrdinalIgnoreCase))
-        {
-            return "FrontDesk";
-        }
-
-        if (raw.Contains("Finance", StringComparison.OrdinalIgnoreCase) ||
-            raw.Contains("Account", StringComparison.OrdinalIgnoreCase))
-        {
-            return "Finance";
-        }
-
-        return "HotelService";
+            DepartmentScopes.Restaurant => "Restaurant",
+            DepartmentScopes.FrontDesk => "FrontDesk",
+            DepartmentScopes.Finance => "Finance",
+            DepartmentScopes.Housekeeping => "HotelService",
+            DepartmentScopes.Maintenance => "HotelService",
+            _ => "HotelService"
+        };
     }
 }

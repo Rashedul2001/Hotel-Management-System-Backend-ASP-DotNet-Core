@@ -329,7 +329,8 @@ public class FoodController(
             .AsNoTracking()
             .Include(s => s.Department)
             .Where(s => s.Department != null &&
-                        (s.Department.Name.Contains("Restaurant") ||
+                        (s.Department.ScopeKey == DepartmentScopes.Restaurant ||
+                         s.Department.Name.Contains("Restaurant") ||
                          s.Department.Name.Contains("Food") ||
                          s.Department.Name.Contains("Kitchen") ||
                          s.Department.Name.Contains("Beverage")) &&
@@ -877,7 +878,8 @@ public class FoodController(
             .AsNoTracking()
             .Include(s => s.Department)
             .Where(s => s.Department != null &&
-                        (s.Department.Name.Contains("Restaurant") ||
+                        (s.Department.ScopeKey == DepartmentScopes.Restaurant ||
+                         s.Department.Name.Contains("Restaurant") ||
                          s.Department.Name.Contains("Food") ||
                          s.Department.Name.Contains("Kitchen") ||
                          s.Department.Name.Contains("Beverage")) &&

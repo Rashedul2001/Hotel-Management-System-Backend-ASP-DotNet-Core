@@ -25,6 +25,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         IEmailService emailService,
         INotificationDispatcher notificationDispatcher,
         IHotelSettingsService hotelSettingsService,
+        IPmsAccessService pmsAccessService,
         IConfiguration configuration,
         IHubContext<DashboardHub> hubContext,
         ILogger<BookingsController> logger) : ControllerBase
@@ -36,9 +37,19 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly IEmailService _emailService = emailService;
         private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
         private readonly IHotelSettingsService _hotelSettingsService = hotelSettingsService;
+        private readonly IPmsAccessService _pmsAccessService = pmsAccessService;
         private readonly IConfiguration _configuration = configuration;
         private readonly IHubContext<DashboardHub> _hubContext = hubContext;
         private readonly ILogger<BookingsController> _logger = logger;
+
+        private async Task<bool> EnsureFrontDeskOpsAccessAsync(bool allowFinance, CancellationToken ct)
+        {
+            var caller = await _pmsAccessService.GetCallerContextAsync(User, ct);
+            if (caller is null) return false;
+            if (caller.IsAdmin || caller.IsFrontDeskManager) return true;
+            if (allowFinance && caller.IsFinanceManager) return true;
+            return caller.IsStaff && caller.CanAccessDepartmentScope(DepartmentScopes.FrontDesk);
+        }
 
         private string GetFrontendBaseUrl()
         {
@@ -467,7 +478,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // GET ALL RESERVATIONS (STAFF / FRONT DESK / PMS)
         // =========================================================
         [HttpGet]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.FrontDeskManager},{Roles.FinanceManager}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.FrontDeskManager},{Roles.FinanceManager},{Roles.Staff}")]
         public async Task<ActionResult<List<BookingResponseDto>>> GetReservations(
             [FromQuery] string? search,
             [FromQuery] string? status,
@@ -478,6 +489,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             [FromQuery] int limit = 100,
             CancellationToken cancellationToken = default)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: true, cancellationToken))
+            {
+                return Forbid();
+            }
+
             var query = _dbContext.Bookings
                 .AsNoTracking()
                 .Include(b => b.Room)
@@ -566,9 +582,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK SUMMARY (KPI COUNTERS FOR DASHBOARD & QUEUES)
         // =========================================================
         [HttpGet("front-desk-summary")]
-        [Authorize(Policy = "FrontDeskAccess")]
+        [Authorize(Policy = "FrontDeskOperationsAccess")]
         public async Task<IActionResult> GetFrontDeskSummary(CancellationToken cancellationToken)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: false, cancellationToken))
+            {
+                return Forbid();
+            }
+
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
 
             var bookingsToday = await _dbContext.Bookings
@@ -626,12 +647,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // CALENDAR TAPE CHART DATA
         // =========================================================
         [HttpGet("calendar")]
-        [Authorize(Policy = "FrontDeskAccess")]
+        [Authorize(Policy = "FrontDeskOperationsAccess")]
         public async Task<IActionResult> GetCalendarData(
             [FromQuery] int? year,
             [FromQuery] int? month,
             CancellationToken cancellationToken)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: false, cancellationToken))
+            {
+                return Forbid();
+            }
+
             var now = DateTime.UtcNow;
             var targetYear = year ?? now.Year;
             var targetMonth = month ?? now.Month;
@@ -706,11 +732,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CREATE WALK-IN / MANUAL RESERVATION
         // =========================================================
         [HttpPost("staff-create")]
-        [Authorize(Policy = "FrontDeskAccess")]
+        [Authorize(Policy = "FrontDeskOperationsAccess")]
         public async Task<ActionResult<BookingResponseDto>> StaffCreateBooking(
             [FromBody] StaffCreateBookingRequestDto dto,
             CancellationToken cancellationToken)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: false, cancellationToken))
+            {
+                return Forbid();
+            }
+
             if (dto.CheckOutDate <= dto.CheckInDate)
             {
                 return BadRequest(new { message = "Check-out date must be after check-in date." });
@@ -935,9 +966,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CHECK-IN GUEST
         // =========================================================
         [HttpPost("{id:guid}/check-in")]
-        [Authorize(Policy = "FrontDeskAccess")]
+        [Authorize(Policy = "FrontDeskOperationsAccess")]
         public async Task<ActionResult<BookingResponseDto>> CheckInGuest(Guid id, CancellationToken cancellationToken)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: false, cancellationToken))
+            {
+                return Forbid();
+            }
+
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
@@ -1008,9 +1044,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: CHECK-OUT GUEST
         // =========================================================
         [HttpPost("{id:guid}/check-out")]
-        [Authorize(Policy = "FrontDeskAccess")]
+        [Authorize(Policy = "FrontDeskOperationsAccess")]
         public async Task<ActionResult<BookingResponseDto>> CheckOutGuest(Guid id, CancellationToken cancellationToken)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: false, cancellationToken))
+            {
+                return Forbid();
+            }
+
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
@@ -1101,12 +1142,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: ROOM TRANSFER / REASSIGN ROOM
         // =========================================================
         [HttpPost("{id:guid}/reassign-room")]
-        [Authorize(Policy = "FrontDeskAccess")]
+        [Authorize(Policy = "FrontDeskOperationsAccess")]
         public async Task<ActionResult<BookingResponseDto>> ReassignRoom(
             Guid id,
             [FromBody] ReassignRoomRequestDto dto,
             CancellationToken cancellationToken)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: false, cancellationToken))
+            {
+                return Forbid();
+            }
+
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                 .Include(b => b.FolioCharges)
@@ -1181,12 +1227,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: UPDATE STATUS (Confirmed, CheckedIn, Completed, Cancelled, NoShow)
         // =========================================================
         [HttpPatch("{id:guid}/status")]
-        [Authorize(Policy = "FrontDeskAccess")]
+        [Authorize(Policy = "FrontDeskOperationsAccess")]
         public async Task<ActionResult<BookingResponseDto>> UpdateBookingStatus(
             Guid id,
             [FromBody] UpdateBookingStatusRequestDto dto,
             CancellationToken cancellationToken)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: false, cancellationToken))
+            {
+                return Forbid();
+            }
+
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
@@ -1275,12 +1326,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // FRONT DESK: UPDATE DETAILS (Guest info, dates, notes)
         // =========================================================
         [HttpPatch("{id:guid}/details")]
-        [Authorize(Policy = "FrontDeskAccess")]
+        [Authorize(Policy = "FrontDeskOperationsAccess")]
         public async Task<ActionResult<BookingResponseDto>> UpdateBookingDetails(
             Guid id,
             [FromBody] UpdateBookingDetailsRequestDto dto,
             CancellationToken cancellationToken)
         {
+            if (!await EnsureFrontDeskOpsAccessAsync(allowFinance: false, cancellationToken))
+            {
+                return Forbid();
+            }
+
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
                     .ThenInclude(r => r!.Images)
@@ -1674,8 +1730,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Unauthorized();
             }
 
-            var isAdmin = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.FrontDeskManager) || User.IsInRole(Roles.FinanceManager);
-            if (!isAdmin && booking.UserId != user.Id)
+            var isAuthorizedStaff = await EnsureFrontDeskOpsAccessAsync(allowFinance: true, cancellationToken);
+            if (!isAuthorizedStaff && booking.UserId != user.Id)
             {
                 return Forbid();
             }

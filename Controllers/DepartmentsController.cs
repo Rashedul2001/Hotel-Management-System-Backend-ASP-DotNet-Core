@@ -1,6 +1,7 @@
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Department;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -11,10 +12,35 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
     [Route("api/departments")]
     [ApiController]
     [Authorize(Policy = "StaffAccess")]
-    public class DepartmentsController(ApplicationDbContext dbContext, IAuditService auditService) : ControllerBase
+    public class DepartmentsController(
+        ApplicationDbContext dbContext,
+        IPmsAccessService pmsAccess,
+        IAuditService auditService) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
+        private readonly IPmsAccessService _pmsAccess = pmsAccess;
         private readonly IAuditService _auditService = auditService;
+
+        private async Task<(string? HeadStaffId, string? HeadName, IActionResult? Error)> ResolveDepartmentHeadAsync(
+            string? requestedHeadStaffId,
+            string? requestedHeadName)
+        {
+            if (string.IsNullOrWhiteSpace(requestedHeadStaffId))
+            {
+                return (null, string.IsNullOrWhiteSpace(requestedHeadName) ? null : requestedHeadName.Trim(), null);
+            }
+
+            var staff = await _dbContext.StaffMembers
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s => s.Id == requestedHeadStaffId.Trim());
+
+            if (staff is null)
+            {
+                return (null, null, BadRequest(new { message = $"Selected head of department staff member '{requestedHeadStaffId}' was not found." }));
+            }
+
+            return (staff.Id, staff.FullName, null);
+        }
 
         // GET: api/departments
         [HttpGet]
@@ -23,14 +49,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var departments = await _dbContext.Departments
                 .Include(d => d.StaffMembers)
                 .Include(d => d.Designations)
+                .Include(d => d.HeadStaff)
                 .OrderBy(d => d.Name)
                 .Select(d => new DepartmentDto
                 {
                     Id = d.Id,
                     Name = d.Name,
                     Code = d.Code,
+                    ScopeKey = string.IsNullOrWhiteSpace(d.ScopeKey) ? DepartmentScopes.General : d.ScopeKey,
                     Description = d.Description,
-                    HeadOfDepartment = d.HeadOfDepartment,
+                    HeadStaffId = d.HeadStaffId,
+                    HeadOfDepartment = d.HeadStaff != null ? (d.HeadStaff.FirstName + " " + d.HeadStaff.LastName).Trim() : d.HeadOfDepartment,
                     Email = d.Email,
                     Phone = d.Phone,
                     Location = d.Location,
@@ -51,6 +80,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         public async Task<IActionResult> GetDepartmentById(string id)
         {
             var dept = await _dbContext.Departments
+                .Include(d => d.HeadStaff)
                 .Include(d => d.StaffMembers)
                     .ThenInclude(s => s.Designation)
                 .Include(d => d.Designations)
@@ -66,8 +96,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 dept.Id,
                 dept.Name,
                 dept.Code,
+                dept.ScopeKey,
                 dept.Description,
-                dept.HeadOfDepartment,
+                dept.HeadStaffId,
+                HeadOfDepartment = dept.HeadStaff != null ? dept.HeadStaff.FullName : dept.HeadOfDepartment,
                 dept.Email,
                 dept.Phone,
                 dept.Location,
@@ -92,6 +124,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     dg.Id,
                     dg.Title,
                     dg.Level,
+                    dg.DefaultRole,
+                    dg.DefaultShift,
+                    dg.IsActive,
                     dg.BaseSalary
                 })
             });
@@ -107,18 +142,28 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(ModelState);
             }
 
-            var codeExists = await _dbContext.Departments.AnyAsync(d => d.Code.ToUpper() == dto.Code.Trim().ToUpper());
+            var codeUpper = dto.Code.Trim().ToUpper();
+            var codeExists = await _dbContext.Departments.AnyAsync(d => d.Code.ToUpper() == codeUpper);
             if (codeExists)
             {
                 return Conflict(new { message = $"Department code '{dto.Code}' already exists." });
             }
 
+            var (headStaffId, headName, headErr) = await ResolveDepartmentHeadAsync(dto.HeadStaffId, dto.HeadOfDepartment);
+            if (headErr != null) return headErr;
+
+            var scopeKey = !string.IsNullOrWhiteSpace(dto.ScopeKey)
+                ? DepartmentScopes.Normalize(dto.ScopeKey)
+                : DepartmentScopes.Normalize(dto.Name);
+
             var dept = new Department
             {
                 Name = dto.Name.Trim(),
-                Code = dto.Code.Trim().ToUpper(),
+                Code = codeUpper,
+                ScopeKey = scopeKey,
                 Description = dto.Description?.Trim(),
-                HeadOfDepartment = dto.HeadOfDepartment?.Trim(),
+                HeadStaffId = headStaffId,
+                HeadOfDepartment = headName,
                 Email = dto.Email?.Trim(),
                 Phone = dto.Phone?.Trim(),
                 Location = dto.Location?.Trim(),
@@ -136,8 +181,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Departments",
                 entityName: "Department",
                 entityId: dept.Id,
-                details: $"Created department '{dept.Name}' ({dept.Code})",
-                newValues: new { dept.Name, dept.Code, dept.Budget, dept.HeadOfDepartment, dept.IsActive }
+                details: $"Created department '{dept.Name}' ({dept.Code}, Scope: {dept.ScopeKey})",
+                newValues: new { dept.Name, dept.Code, dept.ScopeKey, dept.Budget, dept.HeadStaffId, dept.HeadOfDepartment, dept.IsActive }
             );
 
             return CreatedAtAction(nameof(GetDepartmentById), new { id = dept.Id }, new DepartmentDto
@@ -145,7 +190,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Id = dept.Id,
                 Name = dept.Name,
                 Code = dept.Code,
+                ScopeKey = dept.ScopeKey,
                 Description = dept.Description,
+                HeadStaffId = dept.HeadStaffId,
                 HeadOfDepartment = dept.HeadOfDepartment,
                 Email = dept.Email,
                 Phone = dept.Phone,
@@ -175,19 +222,27 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"Department with ID '{id}' was not found." });
             }
 
+            var codeUpper = dto.Code.Trim().ToUpper();
             var codeConflict = await _dbContext.Departments
-                .AnyAsync(d => d.Id != id && d.Code.ToUpper() == dto.Code.Trim().ToUpper());
+                .AnyAsync(d => d.Id != id && d.Code.ToUpper() == codeUpper);
             if (codeConflict)
             {
                 return Conflict(new { message = $"Department code '{dto.Code}' is already in use by another department." });
             }
 
-            var oldValues = new { dept.Name, dept.Code, dept.Budget, dept.HeadOfDepartment, dept.IsActive };
+            var (headStaffId, headName, headErr) = await ResolveDepartmentHeadAsync(dto.HeadStaffId, dto.HeadOfDepartment);
+            if (headErr != null) return headErr;
+
+            var oldValues = new { dept.Name, dept.Code, dept.ScopeKey, dept.Budget, dept.HeadStaffId, dept.HeadOfDepartment, dept.IsActive };
 
             dept.Name = dto.Name.Trim();
-            dept.Code = dto.Code.Trim().ToUpper();
+            dept.Code = codeUpper;
+            dept.ScopeKey = !string.IsNullOrWhiteSpace(dto.ScopeKey)
+                ? DepartmentScopes.Normalize(dto.ScopeKey)
+                : DepartmentScopes.Normalize(dto.Name);
             dept.Description = dto.Description?.Trim();
-            dept.HeadOfDepartment = dto.HeadOfDepartment?.Trim();
+            dept.HeadStaffId = headStaffId;
+            dept.HeadOfDepartment = headName;
             dept.Email = dto.Email?.Trim();
             dept.Phone = dto.Phone?.Trim();
             dept.Location = dto.Location?.Trim();
@@ -202,9 +257,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Departments",
                 entityName: "Department",
                 entityId: dept.Id,
-                details: $"Updated department '{dept.Name}' ({dept.Code})",
+                details: $"Updated department '{dept.Name}' ({dept.Code}, Scope: {dept.ScopeKey})",
                 oldValues: oldValues,
-                newValues: new { dept.Name, dept.Code, dept.Budget, dept.HeadOfDepartment, dept.IsActive }
+                newValues: new { dept.Name, dept.Code, dept.ScopeKey, dept.Budget, dept.HeadStaffId, dept.HeadOfDepartment, dept.IsActive }
             );
 
             return Ok(new { message = "Department updated successfully." });
@@ -225,23 +280,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             // Remove foreign keys safely
-            var staffToUnlink = await _dbContext.StaffMembers.Where(s => s.DepartmentId == id).ToListAsync();
-            foreach (var staff in staffToUnlink)
-            {
-                staff.DepartmentId = null;
-            }
+            await _dbContext.StaffMembers
+                .Where(s => s.DepartmentId == id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.DepartmentId, (string?)null));
 
-            var designationsToUnlink = await _dbContext.Designations.Where(dg => dg.DepartmentId == id).ToListAsync();
-            foreach (var dg in designationsToUnlink)
-            {
-                dg.DepartmentId = null;
-            }
+            await _dbContext.Designations
+                .Where(dg => dg.DepartmentId == id)
+                .ExecuteUpdateAsync(dg => dg.SetProperty(x => x.DepartmentId, (string?)null));
 
-            var usersToUnlink = await _dbContext.Users.Where(u => u.DepartmentId == id).ToListAsync();
-            foreach (var user in usersToUnlink)
-            {
-                user.DepartmentId = null;
-            }
+            await _dbContext.Users
+                .Where(u => u.DepartmentId == id)
+                .ExecuteUpdateAsync(u => u.SetProperty(x => x.DepartmentId, (string?)null));
 
             _dbContext.Departments.Remove(dept);
             await _dbContext.SaveChangesAsync();
@@ -264,7 +313,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
         // GET: api/departments/designations
         [HttpGet("designations")]
-        public async Task<IActionResult> GetDesignations([FromQuery] string? departmentId)
+        public async Task<IActionResult> GetDesignations([FromQuery] string? departmentId, [FromQuery] bool activeOnly = false)
         {
             var query = _dbContext.Designations
                 .Include(dg => dg.Department)
@@ -275,6 +324,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 query = query.Where(dg => dg.DepartmentId == departmentId);
             }
 
+            if (activeOnly)
+            {
+                query = query.Where(dg => dg.IsActive);
+            }
+
             var designations = await query
                 .OrderBy(dg => dg.Title)
                 .Select(dg => new DesignationDto
@@ -283,7 +337,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     Title = dg.Title,
                     DepartmentId = dg.DepartmentId,
                     DepartmentName = dg.Department != null ? dg.Department.Name : null,
+                    DepartmentCode = dg.Department != null ? dg.Department.Code : null,
+                    DepartmentScope = dg.Department != null ? dg.Department.ScopeKey : null,
                     Level = dg.Level,
+                    DefaultRole = string.IsNullOrWhiteSpace(dg.DefaultRole) ? Roles.Staff : dg.DefaultRole,
+                    DefaultShift = dg.DefaultShift,
+                    IsActive = dg.IsActive,
                     Description = dg.Description,
                     BaseSalary = dg.BaseSalary,
                     StaffCount = _dbContext.StaffMembers.Count(s => s.DesignationId == dg.Id),
@@ -304,11 +363,35 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(ModelState);
             }
 
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
+            var deptId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId.Trim();
+            if (!string.IsNullOrWhiteSpace(deptId) && !await _dbContext.Departments.AnyAsync(d => d.Id == deptId))
+            {
+                return BadRequest(new { message = $"Department '{deptId}' does not exist." });
+            }
+
+            var defaultRole = string.IsNullOrWhiteSpace(dto.DefaultRole)
+                ? Roles.Staff
+                : Roles.NormalizeCanonicalRole(dto.DefaultRole);
+
+            if (defaultRole is null || !Roles.IsPmsRole(defaultRole))
+            {
+                return BadRequest(new { message = "DefaultRole must be one of the canonical PMS staff or manager roles." });
+            }
+
+            if (string.Equals(defaultRole, Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase) && caller?.IsSuperAdmin != true)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Only SuperAdmin can configure a designation with the SuperAdmin default role." });
+            }
+
             var designation = new Designation
             {
                 Title = dto.Title.Trim(),
-                DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId,
+                DepartmentId = deptId,
                 Level = dto.Level?.Trim(),
+                DefaultRole = defaultRole,
+                DefaultShift = string.IsNullOrWhiteSpace(dto.DefaultShift) ? null : dto.DefaultShift.Trim(),
+                IsActive = dto.IsActive,
                 Description = dto.Description?.Trim(),
                 BaseSalary = dto.BaseSalary,
                 CreatedAt = DateTime.UtcNow
@@ -322,8 +405,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Departments",
                 entityName: "Designation",
                 entityId: designation.Id,
-                details: $"Created designation '{designation.Title}' (Base Salary: ৳{designation.BaseSalary})",
-                newValues: new { designation.Title, designation.DepartmentId, designation.Level, designation.BaseSalary }
+                details: $"Created designation '{designation.Title}' (DefaultRole: {designation.DefaultRole}, Base Salary: ৳{designation.BaseSalary})",
+                newValues: new { designation.Title, designation.DepartmentId, designation.Level, designation.DefaultRole, designation.DefaultShift, designation.IsActive, designation.BaseSalary }
             );
 
             return Ok(new { message = "Designation created successfully.", id = designation.Id });
@@ -345,11 +428,35 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = $"Designation with ID '{id}' was not found." });
             }
 
-            var oldValues = new { designation.Title, designation.DepartmentId, designation.Level, designation.BaseSalary };
+            var caller = await _pmsAccess.GetCallerContextAsync(User);
+            var deptId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId.Trim();
+            if (!string.IsNullOrWhiteSpace(deptId) && !await _dbContext.Departments.AnyAsync(d => d.Id == deptId))
+            {
+                return BadRequest(new { message = $"Department '{deptId}' does not exist." });
+            }
+
+            var defaultRole = string.IsNullOrWhiteSpace(dto.DefaultRole)
+                ? Roles.Staff
+                : Roles.NormalizeCanonicalRole(dto.DefaultRole);
+
+            if (defaultRole is null || !Roles.IsPmsRole(defaultRole))
+            {
+                return BadRequest(new { message = "DefaultRole must be one of the canonical PMS staff or manager roles." });
+            }
+
+            if (string.Equals(defaultRole, Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase) && caller?.IsSuperAdmin != true)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = "Only SuperAdmin can configure a designation with the SuperAdmin default role." });
+            }
+
+            var oldValues = new { designation.Title, designation.DepartmentId, designation.Level, designation.DefaultRole, designation.DefaultShift, designation.IsActive, designation.BaseSalary };
 
             designation.Title = dto.Title.Trim();
-            designation.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId;
+            designation.DepartmentId = deptId;
             designation.Level = dto.Level?.Trim();
+            designation.DefaultRole = defaultRole;
+            designation.DefaultShift = string.IsNullOrWhiteSpace(dto.DefaultShift) ? null : dto.DefaultShift.Trim();
+            designation.IsActive = dto.IsActive;
             designation.Description = dto.Description?.Trim();
             designation.BaseSalary = dto.BaseSalary;
 
@@ -360,9 +467,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Departments",
                 entityName: "Designation",
                 entityId: id,
-                details: $"Updated designation '{designation.Title}'",
+                details: $"Updated designation '{designation.Title}' (DefaultRole: {designation.DefaultRole})",
                 oldValues: oldValues,
-                newValues: new { designation.Title, designation.DepartmentId, designation.Level, designation.BaseSalary }
+                newValues: new { designation.Title, designation.DepartmentId, designation.Level, designation.DefaultRole, designation.DefaultShift, designation.IsActive, designation.BaseSalary }
             );
 
             return Ok(new { message = "Designation updated successfully." });
@@ -380,11 +487,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             // Unlink staff members
-            var staffToUnlink = await _dbContext.StaffMembers.Where(s => s.DesignationId == id).ToListAsync();
-            foreach (var staff in staffToUnlink)
-            {
-                staff.DesignationId = null;
-            }
+            await _dbContext.StaffMembers
+                .Where(s => s.DesignationId == id)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.DesignationId, (string?)null));
 
             _dbContext.Designations.Remove(designation);
             await _dbContext.SaveChangesAsync();

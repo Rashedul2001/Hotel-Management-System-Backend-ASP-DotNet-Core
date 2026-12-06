@@ -20,6 +20,14 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         [MaxLength(50)]
         public string? Level { get; set; } // Executive, Management, Senior, Mid-Level, Junior, Entry
 
+        [MaxLength(50)]
+        public string DefaultRole { get; set; } = "Staff"; // Canonical role suggested when assigning this designation
+
+        [MaxLength(100)]
+        public string? DefaultShift { get; set; }
+
+        public bool IsActive { get; set; } = true;
+
         [MaxLength(500)]
         public string? Description { get; set; }
 

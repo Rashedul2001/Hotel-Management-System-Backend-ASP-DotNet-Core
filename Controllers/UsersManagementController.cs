@@ -38,6 +38,60 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
         private string GetFrontendBaseUrl() => (_configuration["Frontend:BaseUrl"] ?? "http://localhost:3000").TrimEnd('/');
 
+        private static (string FirstName, string LastName) SplitFullName(string fullName)
+        {
+            var parts = fullName.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return ("Staff", "Member");
+            if (parts.Length == 1) return (parts[0], "-");
+            return (parts[0], string.Join(" ", parts.Skip(1)));
+        }
+
+        private static (List<string> CanonicalRoles, string? ErrorMessage) ValidateAndNormalizeRoles(IEnumerable<string>? requestedRoles)
+        {
+            var input = (requestedRoles ?? Enumerable.Empty<string>())
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .Select(r => r.Trim())
+                .ToList();
+
+            if (input.Count == 0)
+            {
+                return (new List<string>(), "At least one system role must be assigned.");
+            }
+
+            var canonical = new List<string>();
+            foreach (var raw in input)
+            {
+                var norm = Roles.NormalizeCanonicalRole(raw);
+                if (norm is null)
+                {
+                    return (new List<string>(), $"Role '{raw}' is not allowed. Only the 8 fixed system roles are supported.");
+                }
+                if (!canonical.Contains(norm, StringComparer.OrdinalIgnoreCase))
+                {
+                    canonical.Add(norm);
+                }
+            }
+
+            if (canonical.Contains(Roles.Guest, StringComparer.OrdinalIgnoreCase) && canonical.Any(Roles.IsPmsRole))
+            {
+                return (new List<string>(), "Guest role cannot be combined with internal PMS roles.");
+            }
+
+            return (canonical, null);
+        }
+
+        private async Task<string> GenerateNextStaffCodeAsync()
+        {
+            var count = await _dbContext.StaffMembers.CountAsync();
+            var code = $"STF-{1001 + count}";
+            while (await _dbContext.StaffMembers.AnyAsync(s => s.StaffCode == code))
+            {
+                count++;
+                code = $"STF-{1001 + count}";
+            }
+            return code;
+        }
+
         private async Task<(PmsCallerContext? caller, ApplicationUser? target, IList<string> targetRoles, IActionResult? errorResult)>
             AuthorizeTargetMutationAsync(string targetId, IEnumerable<string>? requestedRoles = null)
         {
@@ -94,24 +148,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 query = query.Where(u => u.DepartmentId == departmentId);
             }
 
-            var totalCount = await query.CountAsync();
-
-            var users = await query
+            var allUsers = await query
                 .OrderBy(u => u.FullName)
-                .Skip((page - 1) * limit)
-                .Take(limit)
                 .ToListAsync();
 
-            var userIds = users.Select(u => u.Id).ToList();
+            var userIds = allUsers.Select(u => u.Id).ToList();
             var staffMembers = await _dbContext.StaffMembers
+                .Include(s => s.Department)
                 .Include(s => s.Designation)
                 .Where(s => s.UserId != null && userIds.Contains(s.UserId))
                 .ToListAsync();
 
             var caller = await _pmsAccess.GetCallerContextAsync(User);
-            var result = new List<ManagedUserDto>();
+            var filteredUsers = new List<ManagedUserDto>();
 
-            foreach (var user in users)
+            foreach (var user in allUsers)
             {
                 var roles = (await _userManager.GetRolesAsync(user)).ToList();
 
@@ -124,10 +175,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
 
                 var linkedStaff = staffMembers.FirstOrDefault(s => s.UserId == user.Id);
+                var effectiveDept = user.Department ?? linkedStaff?.Department;
                 var isLockedOut = user.LockoutEnd.HasValue && user.LockoutEnd > DateTimeOffset.UtcNow;
                 var isSuperAdminUser = roles.Any(r => r.Equals(Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase));
 
-                result.Add(new ManagedUserDto
+                filteredUsers.Add(new ManagedUserDto
                 {
                     Id = user.Id,
                     FullName = user.FullName,
@@ -137,10 +189,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     ProfilePictureUrl = user.ProfilePictureUrl,
                     Roles = roles,
                     DepartmentId = user.DepartmentId ?? linkedStaff?.DepartmentId,
-                    DepartmentName = user.Department?.Name ?? linkedStaff?.Department?.Name,
-                    DepartmentCode = user.Department?.Code ?? linkedStaff?.Department?.Code,
+                    DepartmentName = effectiveDept?.Name,
+                    DepartmentCode = effectiveDept?.Code,
+                    DepartmentScope = effectiveDept?.ScopeKey,
                     LinkedStaffId = linkedStaff?.Id,
                     LinkedStaffCode = linkedStaff?.StaffCode,
+                    LinkedStaffName = linkedStaff?.FullName,
+                    LinkedStaffStatus = linkedStaff?.Status,
+                    DesignationId = linkedStaff?.DesignationId,
                     DesignationTitle = linkedStaff?.Designation?.Title,
                     IsProtectedSuperAdmin = isSuperAdminUser && caller?.IsSuperAdmin != true,
                     IsActive = !isLockedOut,
@@ -152,12 +208,18 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 });
             }
 
+            var totalCount = filteredUsers.Count;
+            var pagedItems = filteredUsers
+                .Skip(Math.Max(0, (page - 1) * limit))
+                .Take(Math.Clamp(limit, 1, 200))
+                .ToList();
+
             return Ok(new
             {
                 total = totalCount,
                 page,
                 limit,
-                items = result
+                items = pagedItems
             });
         }
 
@@ -182,6 +244,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .Include(s => s.Department)
                 .FirstOrDefaultAsync(s => s.UserId == user.Id);
 
+            var effectiveDept = user.Department ?? linkedStaff?.Department;
             var isLockedOut = user.LockoutEnd.HasValue && user.LockoutEnd > DateTimeOffset.UtcNow;
             var isSuperAdminUser = roles.Any(r => r.Equals(Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase));
 
@@ -195,10 +258,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 ProfilePictureUrl = user.ProfilePictureUrl,
                 Roles = roles,
                 DepartmentId = user.DepartmentId ?? linkedStaff?.DepartmentId,
-                DepartmentName = user.Department?.Name ?? linkedStaff?.Department?.Name,
-                DepartmentCode = user.Department?.Code ?? linkedStaff?.Department?.Code,
+                DepartmentName = effectiveDept?.Name,
+                DepartmentCode = effectiveDept?.Code,
+                DepartmentScope = effectiveDept?.ScopeKey,
                 LinkedStaffId = linkedStaff?.Id,
                 LinkedStaffCode = linkedStaff?.StaffCode,
+                LinkedStaffName = linkedStaff?.FullName,
+                LinkedStaffStatus = linkedStaff?.Status,
+                DesignationId = linkedStaff?.DesignationId,
                 DesignationTitle = linkedStaff?.Designation?.Title,
                 IsProtectedSuperAdmin = isSuperAdminUser && caller?.IsSuperAdmin != true,
                 IsActive = !isLockedOut,
@@ -220,11 +287,56 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             var caller = await _pmsAccess.GetCallerContextAsync(User);
-            var requestedRoles = dto.Roles != null && dto.Roles.Count > 0 ? dto.Roles : new List<string> { Roles.Staff };
+            var rawRoles = dto.Roles != null && dto.Roles.Count > 0 ? dto.Roles : new List<string> { Roles.Staff };
+            var (requestedRoles, roleErr) = ValidateAndNormalizeRoles(rawRoles);
+            if (roleErr != null)
+            {
+                return BadRequest(new { message = roleErr });
+            }
+
             if (caller?.IsSuperAdmin != true &&
                 requestedRoles.Any(r => string.Equals(r, Roles.SuperAdmin, StringComparison.OrdinalIgnoreCase)))
             {
                 return StatusCode(StatusCodes.Status403Forbidden, new { message = "Only SuperAdmin can assign the SuperAdmin role." });
+            }
+
+            var deptId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId.Trim();
+            if (!string.IsNullOrWhiteSpace(deptId) && !await _dbContext.Departments.AnyAsync(d => d.Id == deptId))
+            {
+                return BadRequest(new { message = $"Department '{deptId}' does not exist." });
+            }
+
+            var desigId = string.IsNullOrWhiteSpace(dto.DesignationId) ? null : dto.DesignationId.Trim();
+            Designation? designation = null;
+            if (!string.IsNullOrWhiteSpace(desigId))
+            {
+                designation = await _dbContext.Designations.FindAsync(desigId);
+                if (designation is null)
+                {
+                    return BadRequest(new { message = $"Designation '{desigId}' does not exist." });
+                }
+                if (string.IsNullOrWhiteSpace(deptId) && !string.IsNullOrWhiteSpace(designation.DepartmentId))
+                {
+                    deptId = designation.DepartmentId;
+                }
+            }
+
+            StaffMember? staffToLink = null;
+            if (!string.IsNullOrWhiteSpace(dto.LinkedStaffId))
+            {
+                staffToLink = await _dbContext.StaffMembers.FindAsync(dto.LinkedStaffId.Trim());
+                if (staffToLink is null)
+                {
+                    return NotFound(new { message = $"Staff profile '{dto.LinkedStaffId}' was not found." });
+                }
+                if (!string.IsNullOrWhiteSpace(staffToLink.UserId))
+                {
+                    return Conflict(new { message = $"Staff member '{staffToLink.FullName}' ({staffToLink.StaffCode}) is already linked to another user." });
+                }
+                if (string.IsNullOrWhiteSpace(deptId) && !string.IsNullOrWhiteSpace(staffToLink.DepartmentId))
+                {
+                    deptId = staffToLink.DepartmentId;
+                }
             }
 
             var email = dto.Email.Trim().ToLower();
@@ -241,7 +353,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 FullName = dto.FullName.Trim(),
                 PhoneNumber = dto.PhoneNumber?.Trim(),
                 EmailConfirmed = true,
-                DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId,
+                DepartmentId = deptId,
                 CreatedAt = DateTime.UtcNow
             };
 
@@ -257,9 +369,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "Failed to create user.", errors = createResult.Errors.Select(e => e.Description) });
             }
 
-            // Assign roles
-            var rolesToAssign = requestedRoles;
-            foreach (var r in rolesToAssign.Distinct())
+            foreach (var r in requestedRoles)
             {
                 if (await _roleManager.RoleExistsAsync(r))
                 {
@@ -267,20 +377,44 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
-            // Link to staff member if provided
-            if (!string.IsNullOrWhiteSpace(dto.LinkedStaffId))
+            // Two-way link or auto-create Staff profile when requested
+            if (staffToLink != null)
             {
-                var staff = await _dbContext.StaffMembers.FindAsync(dto.LinkedStaffId);
-                if (staff != null)
+                var (first, last) = SplitFullName(user.FullName);
+                staffToLink.UserId = user.Id;
+                staffToLink.FirstName = first;
+                staffToLink.LastName = last;
+                staffToLink.Email = user.Email ?? staffToLink.Email;
+                if (!string.IsNullOrWhiteSpace(user.PhoneNumber)) staffToLink.Phone = user.PhoneNumber;
+                staffToLink.DepartmentId = user.DepartmentId ?? staffToLink.DepartmentId;
+                if (!string.IsNullOrWhiteSpace(desigId)) staffToLink.DesignationId = desigId;
+                staffToLink.Status = dto.IsActive ? "Active" : "Suspended";
+                staffToLink.UpdatedAt = DateTime.UtcNow;
+                await _dbContext.SaveChangesAsync();
+            }
+            else if (dto.CreateStaffProfile && requestedRoles.Any(Roles.IsPmsRole))
+            {
+                var (first, last) = SplitFullName(user.FullName);
+                var newStaff = new StaffMember
                 {
-                    staff.UserId = user.Id;
-                    if (!string.IsNullOrWhiteSpace(user.DepartmentId))
-                    {
-                        staff.DepartmentId = user.DepartmentId;
-                    }
-                    staff.UpdatedAt = DateTime.UtcNow;
-                    await _dbContext.SaveChangesAsync();
-                }
+                    StaffCode = await GenerateNextStaffCodeAsync(),
+                    FirstName = first,
+                    LastName = last,
+                    Email = email,
+                    Phone = string.IsNullOrWhiteSpace(user.PhoneNumber) ? "Not Provided" : user.PhoneNumber,
+                    DepartmentId = deptId,
+                    DesignationId = desigId,
+                    EmploymentType = "Full-time",
+                    Status = dto.IsActive ? "Active" : "Suspended",
+                    HireDate = DateTime.UtcNow,
+                    Shift = designation?.DefaultShift ?? "Morning (7:00 AM - 3:30 PM)",
+                    Salary = designation?.BaseSalary,
+                    UserId = user.Id,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                _dbContext.StaffMembers.Add(newStaff);
+                await _dbContext.SaveChangesAsync();
             }
 
             await _auditService.LogAsync(
@@ -288,8 +422,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Users",
                 entityName: "ApplicationUser",
                 entityId: user.Id,
-                details: $"Created user '{user.FullName}' ({user.Email}) with roles: {string.Join(", ", rolesToAssign)}",
-                newValues: new { user.Email, user.FullName, Roles = rolesToAssign, user.DepartmentId }
+                details: $"Created user '{user.FullName}' ({user.Email}) with roles: {string.Join(", ", requestedRoles)}",
+                newValues: new { user.Email, user.FullName, Roles = requestedRoles, user.DepartmentId, LinkedStaffId = staffToLink?.Id, dto.CreateStaffProfile }
             );
 
             return Ok(new { message = "User created successfully.", id = user.Id, email = user.Email });
@@ -308,6 +442,18 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             if (authErr != null || user == null)
             {
                 return authErr!;
+            }
+
+            var deptId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId.Trim();
+            if (!string.IsNullOrWhiteSpace(deptId) && !await _dbContext.Departments.AnyAsync(d => d.Id == deptId))
+            {
+                return BadRequest(new { message = $"Department '{deptId}' does not exist." });
+            }
+
+            var desigId = string.IsNullOrWhiteSpace(dto.DesignationId) ? null : dto.DesignationId.Trim();
+            if (!string.IsNullOrWhiteSpace(desigId) && !await _dbContext.Designations.AnyAsync(d => d.Id == desigId))
+            {
+                return BadRequest(new { message = $"Designation '{desigId}' does not exist." });
             }
 
             var oldValues = new { user.Email, user.FullName, user.PhoneNumber, user.DepartmentId, IsActive = user.LockoutEnd == null };
@@ -329,7 +475,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             user.FullName = dto.FullName.Trim();
             user.PhoneNumber = dto.PhoneNumber?.Trim();
-            user.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId;
+            user.DepartmentId = deptId;
 
             if (dto.IsActive)
             {
@@ -341,29 +487,49 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 user.LockoutEnd = DateTimeOffset.UtcNow.AddYears(100);
             }
 
-            var updateResult = await _userManager.UpdateAsync(user);
-            if (!updateResult.Succeeded)
-            {
-                return BadRequest(new { message = "Failed to update user.", errors = updateResult.Errors.Select(e => e.Description) });
-            }
-
-            // Update Staff linkage and keep department/contact fields synchronized
-            if (!string.IsNullOrWhiteSpace(dto.LinkedStaffId))
+            // Handle Staff linkage updates before finalizing user update
+            if (dto.UnlinkStaff)
             {
                 var oldStaff = await _dbContext.StaffMembers.Where(s => s.UserId == id).ToListAsync();
                 foreach (var s in oldStaff)
                 {
                     s.UserId = null;
+                    s.UpdatedAt = DateTime.UtcNow;
+                }
+                await _dbContext.SaveChangesAsync();
+            }
+            else if (!string.IsNullOrWhiteSpace(dto.LinkedStaffId))
+            {
+                var targetStaff = await _dbContext.StaffMembers.FindAsync(dto.LinkedStaffId.Trim());
+                if (targetStaff is null)
+                {
+                    return NotFound(new { message = $"Staff member '{dto.LinkedStaffId}' was not found." });
+                }
+                if (!string.IsNullOrWhiteSpace(targetStaff.UserId) && targetStaff.UserId != id)
+                {
+                    return Conflict(new { message = $"Staff member '{targetStaff.FullName}' ({targetStaff.StaffCode}) is already linked to a different user." });
                 }
 
-                var targetStaff = await _dbContext.StaffMembers.FindAsync(dto.LinkedStaffId);
-                if (targetStaff != null)
+                var oldStaff = await _dbContext.StaffMembers.Where(s => s.UserId == id && s.Id != targetStaff.Id).ToListAsync();
+                foreach (var s in oldStaff)
                 {
-                    targetStaff.UserId = id;
-                    targetStaff.Email = user.Email ?? targetStaff.Email;
-                    targetStaff.DepartmentId = user.DepartmentId ?? targetStaff.DepartmentId;
-                    targetStaff.UpdatedAt = DateTime.UtcNow;
+                    s.UserId = null;
+                    s.UpdatedAt = DateTime.UtcNow;
                 }
+
+                var (first, last) = SplitFullName(user.FullName);
+                targetStaff.UserId = id;
+                targetStaff.FirstName = first;
+                targetStaff.LastName = last;
+                targetStaff.Email = user.Email ?? targetStaff.Email;
+                if (!string.IsNullOrWhiteSpace(user.PhoneNumber)) targetStaff.Phone = user.PhoneNumber;
+                targetStaff.DepartmentId = user.DepartmentId ?? targetStaff.DepartmentId;
+                if (!string.IsNullOrWhiteSpace(desigId)) targetStaff.DesignationId = desigId;
+                targetStaff.Status = dto.IsActive
+                    ? (string.Equals(targetStaff.Status, "Suspended", StringComparison.OrdinalIgnoreCase) ? "Active" : targetStaff.Status)
+                    : "Suspended";
+                targetStaff.UpdatedAt = DateTime.UtcNow;
+                user.DepartmentId = targetStaff.DepartmentId;
                 await _dbContext.SaveChangesAsync();
             }
             else
@@ -371,12 +537,32 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 var linked = await _dbContext.StaffMembers.FirstOrDefaultAsync(s => s.UserId == id);
                 if (linked != null)
                 {
+                    var (first, last) = SplitFullName(user.FullName);
+                    linked.FirstName = first;
+                    linked.LastName = last;
                     linked.Email = user.Email ?? linked.Email;
                     if (!string.IsNullOrWhiteSpace(user.PhoneNumber)) linked.Phone = user.PhoneNumber;
                     linked.DepartmentId = user.DepartmentId;
+                    if (!string.IsNullOrWhiteSpace(desigId)) linked.DesignationId = desigId;
+                    linked.Status = dto.IsActive
+                        ? (string.Equals(linked.Status, "Suspended", StringComparison.OrdinalIgnoreCase) ? "Active" : linked.Status)
+                        : "Suspended";
                     linked.UpdatedAt = DateTime.UtcNow;
+
+                    var headed = await _dbContext.Departments.Where(d => d.HeadStaffId == linked.Id).ToListAsync();
+                    foreach (var d in headed)
+                    {
+                        d.HeadOfDepartment = linked.FullName;
+                    }
+
                     await _dbContext.SaveChangesAsync();
                 }
+            }
+
+            var updateResult = await _userManager.UpdateAsync(user);
+            if (!updateResult.Succeeded)
+            {
+                return BadRequest(new { message = "Failed to update user.", errors = updateResult.Errors.Select(e => e.Description) });
             }
 
             await _auditService.LogAsync(
@@ -386,7 +572,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 entityId: id,
                 details: $"Updated user profile for '{user.FullName}' ({user.Email})",
                 oldValues: oldValues,
-                newValues: new { user.Email, user.FullName, user.PhoneNumber, user.DepartmentId, dto.IsActive }
+                newValues: new { user.Email, user.FullName, user.PhoneNumber, user.DepartmentId, dto.IsActive, dto.LinkedStaffId, dto.UnlinkStaff }
             );
 
             if (emailChanged)
@@ -432,34 +618,35 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPost("{id}/roles")]
         public async Task<IActionResult> AssignRoles(string id, [FromBody] AssignUserRolesRequestDto dto)
         {
-            var (_, user, currentRoles, authErr) = await AuthorizeTargetMutationAsync(id, dto.Roles);
+            var (canonicalRoles, roleErr) = ValidateAndNormalizeRoles(dto.Roles);
+            if (roleErr != null)
+            {
+                return BadRequest(new { message = roleErr });
+            }
+
+            var (_, user, currentRoles, authErr) = await AuthorizeTargetMutationAsync(id, canonicalRoles);
             if (authErr != null || user == null)
             {
                 return authErr!;
             }
 
-            // Remove from current roles
             if (currentRoles.Count > 0)
             {
                 await _userManager.RemoveFromRolesAsync(user, currentRoles);
             }
 
-            // Add new roles
-            if (dto.Roles != null && dto.Roles.Count > 0)
+            var validRoles = new List<string>();
+            foreach (var r in canonicalRoles)
             {
-                var validRoles = new List<string>();
-                foreach (var r in dto.Roles.Distinct())
+                if (await _roleManager.RoleExistsAsync(r))
                 {
-                    if (await _roleManager.RoleExistsAsync(r))
-                    {
-                        validRoles.Add(r);
-                    }
+                    validRoles.Add(r);
                 }
+            }
 
-                if (validRoles.Count > 0)
-                {
-                    await _userManager.AddToRolesAsync(user, validRoles);
-                }
+            if (validRoles.Count > 0)
+            {
+                await _userManager.AddToRolesAsync(user, validRoles);
             }
 
             await _auditService.LogAsync(
@@ -467,12 +654,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 category: "Roles",
                 entityName: "ApplicationUser",
                 entityId: id,
-                details: $"Updated roles for user '{user.FullName}' ({user.Email}) from [{string.Join(", ", currentRoles)}] to [{string.Join(", ", dto.Roles ?? new List<string>())}]",
+                details: $"Updated roles for user '{user.FullName}' ({user.Email}) from [{string.Join(", ", currentRoles)}] to [{string.Join(", ", validRoles)}]",
                 oldValues: new { Roles = currentRoles },
-                newValues: new { Roles = dto.Roles }
+                newValues: new { Roles = validRoles }
             );
 
-            return Ok(new { message = "Roles assigned successfully.", roles = dto.Roles });
+            return Ok(new { message = "Roles assigned successfully.", roles = validRoles });
         }
 
         // POST: api/users-management/{id}/department
@@ -485,8 +672,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return authErr!;
             }
 
+            var deptId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId.Trim();
+            if (!string.IsNullOrWhiteSpace(deptId) && !await _dbContext.Departments.AnyAsync(d => d.Id == deptId))
+            {
+                return BadRequest(new { message = $"Department '{deptId}' does not exist." });
+            }
+
             var oldDeptId = user.DepartmentId;
-            user.DepartmentId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId;
+            user.DepartmentId = deptId;
             await _userManager.UpdateAsync(user);
 
             var linkedStaff = await _dbContext.StaffMembers.FirstOrDefaultAsync(s => s.UserId == id);
@@ -598,6 +791,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _userManager.UpdateAsync(user);
 
+            // Reverse sync account lock status back to linked StaffMember
+            var linkedStaff = await _dbContext.StaffMembers.FirstOrDefaultAsync(s => s.UserId == id);
+            if (linkedStaff != null)
+            {
+                if (!dto.IsActive)
+                {
+                    linkedStaff.Status = "Suspended";
+                }
+                else if (string.Equals(linkedStaff.Status, "Suspended", StringComparison.OrdinalIgnoreCase))
+                {
+                    linkedStaff.Status = "Active";
+                }
+                linkedStaff.UpdatedAt = DateTime.UtcNow;
+                await _dbContext.SaveChangesAsync();
+            }
+
             await _auditService.LogAsync(
                 action: "ToggleUserStatus",
                 category: "Users",
@@ -678,6 +887,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             foreach (var s in linkedStaff)
             {
                 s.UserId = null;
+                s.UpdatedAt = DateTime.UtcNow;
             }
             await _dbContext.SaveChangesAsync();
 

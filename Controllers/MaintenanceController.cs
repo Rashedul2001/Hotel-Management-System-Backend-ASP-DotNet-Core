@@ -78,7 +78,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var technicians = await _context.StaffMembers
                 .AsNoTracking()
                 .Include(s => s.Department)
-                .Where(s => s.Department != null && s.Department.Name.Contains("Maintenance") && s.Status == "Active")
+                .Where(s => s.Department != null &&
+                            (s.Department.ScopeKey == DepartmentScopes.Maintenance ||
+                             s.Department.Name.Contains("Maintenance")) &&
+                            s.Status == "Active")
                 .Select(s => new
                 {
                     s.Id,
@@ -696,7 +699,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .AsNoTracking()
                 .Include(s => s.Department)
                 .Where(s => s.Department != null &&
-                            (s.Department.Name.Contains("Maintenance") ||
+                            (s.Department.ScopeKey == DepartmentScopes.Maintenance ||
+                             s.Department.Name.Contains("Maintenance") ||
                              s.Department.Name.Contains("Engineering") ||
                              s.Department.Name.Contains("Hotel")) &&
                             s.Status == "Active")
