@@ -26,6 +26,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         INotificationDispatcher notificationDispatcher,
         IHotelSettingsService hotelSettingsService,
         IPmsAccessService pmsAccessService,
+        ILoyaltyService loyaltyService,
         IConfiguration configuration,
         IHubContext<DashboardHub> hubContext,
         ILogger<BookingsController> logger) : ControllerBase
@@ -38,6 +39,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
         private readonly IHotelSettingsService _hotelSettingsService = hotelSettingsService;
         private readonly IPmsAccessService _pmsAccessService = pmsAccessService;
+        private readonly ILoyaltyService _loyaltyService = loyaltyService;
         private readonly IConfiguration _configuration = configuration;
         private readonly IHubContext<DashboardHub> _hubContext = hubContext;
         private readonly ILogger<BookingsController> _logger = logger;
@@ -289,9 +291,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             string guestPhone;
             string guestNidNumber;
 
-            var combinedName = !string.IsNullOrWhiteSpace(dto.GuestFullName)
-                ? dto.GuestFullName.Trim()
-                : $"{dto.GuestFirstName ?? ""} {dto.GuestLastName ?? ""}".Trim();
+            var combinedName = dto.GuestFullName?.Trim() ?? string.Empty;
 
             if (dto.BookingForSomeoneElse)
             {
@@ -366,9 +366,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             var nights = dto.CheckOutDate.DayNumber - dto.CheckInDate.DayNumber;
-            var totalPrice = room.Price * nights;
+            var roomSubtotal = room.Price * nights;
 
             int? appliedOfferId = null;
+            int offerPct = 0;
             if (dto.OfferId.HasValue)
             {
                 var offer = await _dbContext.Offers
@@ -387,14 +388,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     return BadRequest(new { message = "The selected offer does not apply to this room or category." });
                 }
 
-                var pct = offer.DiscountPercentage ?? 0;
-                if (pct > 0)
-                {
-                    var discountAmount = (totalPrice * pct) / 100;
-                    totalPrice = Math.Max(0, totalPrice - discountAmount);
-                }
+                offerPct = offer.DiscountPercentage ?? 0;
                 appliedOfferId = offer.Id;
             }
+
+            var loyaltyQuote = await _loyaltyService.CalculateCheckoutQuoteAsync(
+                user.Id,
+                roomSubtotal,
+                offerPct,
+                dto.RedeemPoints ?? 0,
+                cancellationToken);
+
+            var finalOfferId = loyaltyQuote.AppliedDiscountSource == "Offer" ? appliedOfferId : null;
+            var loyaltySavings = (loyaltyQuote.AppliedDiscountSource == "LoyaltyTier" ? loyaltyQuote.TierDiscountAmount : 0)
+                                 + loyaltyQuote.PointsDiscountAmount;
 
             var booking = new Booking
             {
@@ -403,11 +410,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 Room = room,
                 UserId = user.Id,
                 User = user,
-                OfferId = appliedOfferId,
+                OfferId = finalOfferId,
                 CheckInDate = dto.CheckInDate,
                 CheckOutDate = dto.CheckOutDate,
                 GuestsCount = Math.Clamp(dto.GuestsCount, 1, room.Capacity),
-                TotalPrice = totalPrice,
+                TotalPrice = loyaltyQuote.FinalPayableTotal,
+                LoyaltyDiscountAmount = loyaltySavings,
+                PointsRedeemed = loyaltyQuote.PointsRedeemed,
                 Status = BookingStatus.PendingPayment,
                 PaymentExpiresAt = DateTime.UtcNow.AddMinutes(15), // 15-minute hold
                 IsBookingForSomeoneElse = dto.BookingForSomeoneElse,
@@ -427,6 +436,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             _dbContext.Bookings.Add(booking);
             await _dbContext.SaveChangesAsync(cancellationToken);
+
+            if (loyaltyQuote.PointsRedeemed > 0)
+            {
+                await _loyaltyService.RedeemPointsForBookingAsync(booking, loyaltyQuote.PointsRedeemed, user.Id, cancellationToken);
+            }
 
             // Initiate payment with SSLCommerz
             var customerAddress = profile?.Address ?? "Dhaka";
@@ -575,7 +589,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .Take(limit)
                 .ToListAsync(cancellationToken);
 
-            return Ok(bookings.Select(MapToBookingResponse).ToList());
+            var response = bookings.Select(MapToBookingResponse).ToList();
+            await AttachLoyaltyMetadataAsync(response, bookings, cancellationToken);
+            return Ok(response);
         }
 
         // =========================================================
@@ -959,7 +975,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 newValues: new { booking.GuestName, booking.RoomId, booking.TotalPrice, booking.Status }
             );
 
-            return CreatedAtAction(nameof(GetBookingById), new { id = booking.Id }, MapToBookingResponse(booking));
+            return CreatedAtAction(nameof(GetBookingById), new { id = booking.Id }, await MapWithLoyaltyAsync(booking, cancellationToken));
         }
 
         // =========================================================
@@ -1037,7 +1053,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 new { type = "checkin", bookingId = booking.Id, guestName = booking.GuestName },
                 cancellationToken);
 
-            return Ok(MapToBookingResponse(booking));
+            return Ok(await MapWithLoyaltyAsync(booking, cancellationToken));
         }
 
         // =========================================================
@@ -1094,6 +1110,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            var staffActorId = _userManager.GetUserId(User);
+            await _loyaltyService.AwardStayPointsAsync(booking, staffActorId, cancellationToken);
+
             await _notificationDispatcher.DispatchToStaffAsync(
                 new NotificationDispatchRequest(
                     Title: $"Check-Out Complete: {booking.GuestName}",
@@ -1135,7 +1154,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 new { type = "checkout", bookingId = booking.Id, guestName = booking.GuestName },
                 cancellationToken);
 
-            return Ok(MapToBookingResponse(booking));
+            return Ok(await MapWithLoyaltyAsync(booking, cancellationToken));
         }
 
         // =========================================================
@@ -1284,12 +1303,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             booking.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
 
+            var statusActorId = _userManager.GetUserId(User);
+
+            if (previousStatus != BookingStatus.Completed && booking.Status == BookingStatus.Completed)
+            {
+                await _loyaltyService.AwardStayPointsAsync(booking, statusActorId, cancellationToken);
+            }
+
             if (previousStatus != BookingStatus.Confirmed && booking.Status == BookingStatus.Confirmed)
             {
                 await NotifyBookingConfirmedAsync(booking, cancellationToken);
             }
             else if (previousStatus != BookingStatus.Cancelled && booking.Status == BookingStatus.Cancelled)
             {
+                await _loyaltyService.RefundPointsForBookingAsync(booking, "Reservation cancelled", statusActorId, cancellationToken);
                 var wasPaid = booking.PaidAt.HasValue || previousStatus == BookingStatus.Confirmed || previousStatus == BookingStatus.CheckedIn;
                 var policy = CalculateCancellationPolicy(new Booking
                 {
@@ -1700,6 +1727,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .ToListAsync(cancellationToken);
 
             var response = bookings.Select(MapToBookingResponse).ToList();
+            await AttachLoyaltyMetadataAsync(response, bookings, cancellationToken);
             return Ok(response);
         }
 
@@ -1736,7 +1764,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Forbid();
             }
 
-            return Ok(MapToBookingResponse(booking));
+            return Ok(await MapWithLoyaltyAsync(booking, cancellationToken));
         }
 
         // =========================================================
@@ -1795,6 +1823,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 {
                     booking.Status = BookingStatus.Cancelled;
                     await _dbContext.SaveChangesAsync(cancellationToken);
+                    await _loyaltyService.RefundPointsForBookingAsync(booking, "Room no longer available", user.Id, cancellationToken);
                     return Conflict(new { message = "The room is no longer available for these dates. Please choose different dates." });
                 }
 
@@ -1941,6 +1970,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             booking.UpdatedAt = DateTime.UtcNow;
 
             await _dbContext.SaveChangesAsync(cancellationToken);
+            await _loyaltyService.RefundPointsForBookingAsync(booking, "Booking cancelled", user.Id, cancellationToken);
 
             await NotifyBookingCancelledAsync(
                 booking,
@@ -1970,6 +2000,71 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 daysBeforeCheckIn = policy.DaysBeforeCheckIn,
                 policyNote = policy.PolicyNote
             });
+        }
+
+        private async Task<BookingResponseDto> MapWithLoyaltyAsync(Booking booking, CancellationToken cancellationToken)
+        {
+            var dto = MapToBookingResponse(booking);
+            await AttachLoyaltyMetadataAsync([dto], [booking], cancellationToken);
+            return dto;
+        }
+
+        private async Task AttachLoyaltyMetadataAsync(
+            List<BookingResponseDto> dtos,
+            IReadOnlyCollection<Booking> bookings,
+            CancellationToken cancellationToken)
+        {
+            if (dtos.Count == 0 || bookings.Count == 0)
+            {
+                return;
+            }
+
+            var eligibleUserIds = bookings
+                .Where(b => !string.IsNullOrWhiteSpace(b.UserId) &&
+                            !(b.CreatedByStaffId == b.UserId && !string.Equals(b.BookingSource, "Website", StringComparison.OrdinalIgnoreCase)))
+                .Select(b => b.UserId)
+                .Distinct()
+                .ToList();
+
+            if (eligibleUserIds.Count == 0)
+            {
+                return;
+            }
+
+            var profilesByUser = await _dbContext.UserProfiles
+                .AsNoTracking()
+                .Where(p => eligibleUserIds.Contains(p.UserId))
+                .ToDictionaryAsync(p => p.UserId, cancellationToken);
+
+            var bookingById = bookings.ToDictionary(b => b.Id);
+
+            foreach (var dto in dtos)
+            {
+                if (!bookingById.TryGetValue(dto.Id, out var booking))
+                {
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(booking.UserId) ||
+                    (booking.CreatedByStaffId == booking.UserId && !string.Equals(booking.BookingSource, "Website", StringComparison.OrdinalIgnoreCase)))
+                {
+                    continue;
+                }
+
+                if (profilesByUser.TryGetValue(booking.UserId, out var profile))
+                {
+                    var tier = _loyaltyService.NormalizeTier(profile.LoyaltyTier);
+                    dto.GuestLoyaltyTier = tier;
+                    dto.GuestMembershipNumber = profile.MembershipNumber;
+                    dto.IsVipGuest = _loyaltyService.IsVipStatus(tier, profile.IsVipOverride);
+                    dto.GuestVipNotes = profile.VipNotes;
+                }
+                else
+                {
+                    dto.GuestLoyaltyTier = "Guest";
+                    dto.IsVipGuest = false;
+                }
+            }
         }
 
         private static BookingResponseDto MapToBookingResponse(Booking b)
@@ -2040,6 +2135,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 BookingSource = b.BookingSource,
                 AmountPaid = netPaid,
                 BalanceDue = balanceDue,
+                LoyaltyDiscountAmount = b.LoyaltyDiscountAmount,
+                PointsRedeemed = b.PointsRedeemed,
+                PointsEarned = b.PointsEarned,
                 CreatedAt = b.CreatedAt,
                 UpdatedAt = b.UpdatedAt
             };

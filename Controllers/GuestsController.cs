@@ -1,4 +1,5 @@
 using Hotel_Management_System_Backend_dotNet.Data;
+using Hotel_Management_System_Backend_dotNet.DTOs.Loyalty;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
@@ -15,16 +16,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
     public class GuestsController(
         ApplicationDbContext dbContext,
         UserManager<ApplicationUser> userManager,
+        ILoyaltyService loyaltyService,
         IAuditService auditService) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
         private readonly UserManager<ApplicationUser> _userManager = userManager;
+        private readonly ILoyaltyService _loyaltyService = loyaltyService;
         private readonly IAuditService _auditService = auditService;
 
         public sealed class UpdateLoyaltyDto
         {
             public string LoyaltyTier { get; set; } = "Guest"; // Guest | Silver | Gold | Platinum | VIP
             public int? LoyaltyPoints { get; set; }
+            public int? PointsDelta { get; set; }
+            public bool? IsVipOverride { get; set; }
+            public string? VipNotes { get; set; }
+            public string? Reason { get; set; }
         }
 
         public sealed class UpdateGuestPreferencesDto
@@ -69,10 +76,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 bookingsByUser.TryGetValue(u.Id, out var uBookings);
                 uBookings ??= [];
 
-                var loyaltyTier = string.IsNullOrWhiteSpace(profile?.LoyaltyTier) ? "Guest" : profile!.LoyaltyTier;
-                var isVip = loyaltyTier.Equals("VIP", StringComparison.OrdinalIgnoreCase) ||
-                            loyaltyTier.Equals("Platinum", StringComparison.OrdinalIgnoreCase) ||
-                            loyaltyTier.Equals("Gold", StringComparison.OrdinalIgnoreCase);
+                var loyaltyTier = _loyaltyService.NormalizeTier(profile?.LoyaltyTier);
+                var isVipOverride = profile?.IsVipOverride ?? false;
+                var isVip = _loyaltyService.IsVipStatus(loyaltyTier, isVipOverride);
 
                 var totalStays = uBookings.Count;
                 var totalNights = uBookings.Sum(b => Math.Max(1, b.CheckOutDate.DayNumber - b.CheckInDate.DayNumber));
@@ -88,9 +94,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     city = profile?.City ?? string.Empty,
                     country = profile?.Country ?? string.Empty,
                     nationality = profile?.Country ?? string.Empty,
+                    membershipNumber = profile?.MembershipNumber ?? string.Empty,
                     loyaltyTier,
                     loyaltyPoints = profile?.LoyaltyPoints ?? 0,
+                    lifetimePoints = profile?.LifetimePoints ?? (profile?.LoyaltyPoints ?? 0),
                     isVip,
+                    isVipOverride,
+                    vipNotes = profile?.VipNotes,
                     totalStays,
                     totalNights,
                     totalSpent,
@@ -184,6 +194,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     .ToListAsync(cancellationToken)
                 : [];
 
+            var transactions = await _loyaltyService.GetUserTransactionsAsync(userId, 25, cancellationToken);
+
             return Ok(new
             {
                 id = user.Id,
@@ -194,40 +206,93 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 createdAt = user.CreatedAt,
                 profile,
                 bookings,
-                reviews
+                reviews,
+                loyaltyTransactions = transactions
             });
         }
 
         [HttpPut("{userId}/loyalty")]
         public async Task<IActionResult> UpdateLoyalty(string userId, [FromBody] UpdateLoyaltyDto dto, CancellationToken cancellationToken)
         {
-            var user = await _userManager.FindByIdAsync(userId);
-            if (user is null) return NotFound(new { message = "Guest account not found." });
+            var actorId = _userManager.GetUserId(User) ?? string.Empty;
+            var actorIsAdmin = User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Admin);
 
-            var profile = await _dbContext.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
-            if (profile is null)
+            try
             {
-                profile = new UserProfile { UserId = userId, PreferredName = user.FullName };
-                _dbContext.UserProfiles.Add(profile);
-            }
+                var (profile, transaction) = await _loyaltyService.AdjustGuestLoyaltyAsync(
+                    userId,
+                    new AdjustGuestLoyaltyRequestDto
+                    {
+                        LoyaltyTier = dto.LoyaltyTier,
+                        PointsDelta = dto.PointsDelta,
+                        SetExactPoints = dto.LoyaltyPoints,
+                        IsVipOverride = dto.IsVipOverride,
+                        VipNotes = dto.VipNotes,
+                        Reason = dto.Reason
+                    },
+                    actorId,
+                    actorIsAdmin,
+                    cancellationToken);
 
-            profile.LoyaltyTier = string.IsNullOrWhiteSpace(dto.LoyaltyTier) ? "Guest" : dto.LoyaltyTier.Trim();
-            if (dto.LoyaltyPoints.HasValue)
+                return Ok(new
+                {
+                    userId,
+                    profile.MembershipNumber,
+                    profile.LoyaltyTier,
+                    profile.LoyaltyPoints,
+                    profile.LifetimePoints,
+                    isVip = _loyaltyService.IsVipStatus(profile.LoyaltyTier, profile.IsVipOverride),
+                    profile.IsVipOverride,
+                    profile.VipNotes,
+                    transaction
+                });
+            }
+            catch (KeyNotFoundException ex)
             {
-                profile.LoyaltyPoints = Math.Max(0, dto.LoyaltyPoints.Value);
+                return NotFound(new { message = ex.Message });
             }
+            catch (UnauthorizedAccessException ex)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+            }
+        }
 
-            await _dbContext.SaveChangesAsync(cancellationToken);
+        [HttpPost("{userId}/loyalty/adjust")]
+        public async Task<IActionResult> AdjustLoyalty(string userId, [FromBody] AdjustGuestLoyaltyRequestDto dto, CancellationToken cancellationToken)
+        {
+            var actorId = _userManager.GetUserId(User) ?? string.Empty;
+            var actorIsAdmin = User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Admin);
 
-            await _auditService.LogAsync(
-                action: "UpdateGuestLoyalty",
-                category: "Guests",
-                entityName: "UserProfile",
-                entityId: userId,
-                details: $"Updated {user.FullName} loyalty tier to '{profile.LoyaltyTier}' ({profile.LoyaltyPoints} pts)"
-            );
+            try
+            {
+                var (profile, transaction) = await _loyaltyService.AdjustGuestLoyaltyAsync(
+                    userId,
+                    dto,
+                    actorId,
+                    actorIsAdmin,
+                    cancellationToken);
 
-            return Ok(new { userId, profile.LoyaltyTier, profile.LoyaltyPoints });
+                return Ok(new
+                {
+                    userId,
+                    profile.MembershipNumber,
+                    profile.LoyaltyTier,
+                    profile.LoyaltyPoints,
+                    profile.LifetimePoints,
+                    isVip = _loyaltyService.IsVipStatus(profile.LoyaltyTier, profile.IsVipOverride),
+                    profile.IsVipOverride,
+                    profile.VipNotes,
+                    transaction
+                });
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { message = ex.Message });
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+            }
         }
 
         [HttpPut("{userId}/preferences")]
@@ -264,26 +329,23 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         }
 
         [HttpGet("feedback")]
-        public async Task<IActionResult> GetGuestFeedback([FromQuery] int? minRating, CancellationToken cancellationToken)
+        public async Task<IActionResult> GetGuestFeedback(
+            [FromQuery] int? rating,
+            [FromQuery] int? minRating,
+            [FromQuery] string? category,
+            [FromQuery] string? search,
+            CancellationToken cancellationToken)
         {
-            var query = _dbContext.Reviews
+            var allReviews = await _dbContext.Reviews
                 .AsNoTracking()
                 .Include(r => r.Room)
-                .AsQueryable();
-
-            if (minRating.HasValue)
-            {
-                query = query.Where(r => r.Rating >= minRating.Value);
-            }
-
-            var reviews = await query
                 .OrderByDescending(r => r.CreatedAt)
-                .Take(100)
+                .ThenByDescending(r => r.Id)
                 .Select(r => new
                 {
                     r.Id,
                     r.UserId,
-                    r.UserName,
+                    UserName = !string.IsNullOrWhiteSpace(r.UserName) ? r.UserName : "Verified Guest",
                     r.UserAvatar,
                     r.BookingId,
                     r.Rating,
@@ -296,13 +358,60 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 })
                 .ToListAsync(cancellationToken);
 
-            var averageRating = reviews.Count > 0 ? Math.Round(reviews.Average(r => r.Rating), 2) : 0.0;
+            var averageRating = allReviews.Count > 0 ? Math.Round(allReviews.Average(r => r.Rating), 2) : 0.0;
+            var ratingCounts = new Dictionary<int, int>
+            {
+                [5] = allReviews.Count(r => r.Rating == 5),
+                [4] = allReviews.Count(r => r.Rating == 4),
+                [3] = allReviews.Count(r => r.Rating == 3),
+                [2] = allReviews.Count(r => r.Rating == 2),
+                [1] = allReviews.Count(r => r.Rating == 1),
+            };
+            var categories = allReviews
+                .Select(r => r.RoomCategory)
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(c => c)
+                .ToList();
+
+            var filtered = allReviews.AsEnumerable();
+
+            if (rating.HasValue && rating.Value >= 1 && rating.Value <= 5)
+            {
+                filtered = filtered.Where(r => r.Rating == rating.Value);
+            }
+            else if (minRating.HasValue && minRating.Value >= 1 && minRating.Value <= 5)
+            {
+                filtered = filtered.Where(r => r.Rating >= minRating.Value);
+            }
+
+            if (!string.IsNullOrWhiteSpace(category) && !category.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                var catTerm = category.Trim();
+                filtered = filtered.Where(r => r.RoomCategory.Equals(catTerm, StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (!string.IsNullOrWhiteSpace(search))
+            {
+                var term = search.Trim().ToLowerInvariant();
+                filtered = filtered.Where(r =>
+                    r.UserName.ToLowerInvariant().Contains(term) ||
+                    r.Comment.ToLowerInvariant().Contains(term) ||
+                    r.RoomName.ToLowerInvariant().Contains(term) ||
+                    r.RoomCategory.ToLowerInvariant().Contains(term) ||
+                    r.RoomNumber.ToString().Contains(term));
+            }
+
+            var filteredList = filtered.ToList();
 
             return Ok(new
             {
                 averageRating,
-                totalReviews = reviews.Count,
-                reviews
+                totalReviews = allReviews.Count,
+                filteredCount = filteredList.Count,
+                ratingCounts,
+                categories,
+                reviews = filteredList
             });
         }
     }

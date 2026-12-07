@@ -85,6 +85,12 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
         public decimal? TodaysServiceRevenue { get; set; }
         public double? RevenueChangePercentage { get; set; }
 
+        // 6b. Period Operating Expenses (null if unauthorized)
+        public decimal? TodaysExpenses { get; set; }
+        public decimal? TodaysPayrollExpenses { get; set; }
+        public decimal? TodaysOperationalExpenses { get; set; }
+        public double? ExpensesChangePercentage { get; set; }
+
         // 7. Average Daily Rate (ADR)
         public decimal? AverageDailyRate { get; set; }
 
@@ -169,6 +175,12 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
         public decimal Refunds { get; set; }
         public int RefundsCount { get; set; }
         public decimal Expenses { get; set; }
+        public decimal PayrollExpenses { get; set; }
+        public decimal OperationalExpenses { get; set; }
+        public decimal MonthlyExpenses { get; set; }
+        public int ExpensesCount { get; set; }
+        public string TopExpenseCategory { get; set; } = "None";
+        public decimal TopExpenseCategoryAmount { get; set; }
         public decimal NetOperatingProfit => TotalPaymentsCollected - Refunds - Expenses;
 
         public List<RevenueTrendPointDto> DailyTrends { get; set; } = [];
@@ -182,6 +194,9 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Dashboard
         public decimal RoomRevenue { get; set; }
         public decimal ServiceRevenue { get; set; }
         public decimal TotalRevenue => RoomRevenue + ServiceRevenue;
+        public decimal PayrollExpenses { get; set; }
+        public decimal OperationalExpenses { get; set; }
+        public decimal TotalExpenses => PayrollExpenses + OperationalExpenses;
         public double OccupancyRate { get; set; }
     }
 

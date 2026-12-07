@@ -100,6 +100,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             [MaxLength(30)]
             public string? PayPeriod { get; set; }
             public List<string>? StaffMemberIds { get; set; }
+            public decimal? Bonus { get; set; }
+            public decimal? Deductions { get; set; }
             public string? PaymentMethod { get; set; }
             public string? Notes { get; set; }
         }
@@ -219,6 +221,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var caller = await _pmsAccessService.GetCallerContextAsync(User, cancellationToken);
             if (caller is null) return Unauthorized();
 
+            var txDate = dto.TransactionDate.HasValue
+                ? dto.TransactionDate.Value.Kind == DateTimeKind.Unspecified
+                    ? DateTime.SpecifyKind(dto.TransactionDate.Value, DateTimeKind.Utc)
+                    : dto.TransactionDate.Value.ToUniversalTime()
+                : DateTime.UtcNow;
+
             var typeNormalized = dto.Type.Trim().Equals("Expense", StringComparison.OrdinalIgnoreCase) ? "Expense" : "Income";
             var tx = new FinanceTransaction
             {
@@ -231,7 +239,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 DepartmentId = dto.DepartmentId,
                 ReferenceType = "Manual",
                 RecordedByUserId = caller.UserId,
-                TransactionDate = dto.TransactionDate ?? DateTime.UtcNow
+                TransactionDate = txDate
             };
 
             _dbContext.FinanceTransactions.Add(tx);
@@ -246,7 +254,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             );
 
             await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync("DashboardUpdated", new { type = "finance" }, cancellationToken);
-            return Ok(tx);
+            return Ok(new
+            {
+                tx.Id,
+                tx.Type,
+                tx.Category,
+                tx.Title,
+                tx.Description,
+                tx.Amount,
+                tx.PaymentMethod,
+                tx.DepartmentId,
+                tx.ReferenceType,
+                tx.ReferenceId,
+                tx.TransactionDate,
+                tx.CreatedAt
+            });
         }
 
         [HttpDelete("transactions/{id:guid}")]
@@ -363,7 +385,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 details: $"Manager {caller.FullName} requested ৳{req.Amount:N0} ({req.Category}: {req.Title})"
             );
 
-            return Ok(req);
+            return Ok(new
+            {
+                req.Id,
+                req.RequestCode,
+                req.Title,
+                req.Description,
+                req.Category,
+                req.Amount,
+                req.DepartmentId,
+                req.DepartmentName,
+                req.RequestedByUserId,
+                req.Status,
+                req.CreatedAt
+            });
         }
 
         [HttpPost("fund-requests/{id:guid}/review")]
@@ -452,7 +487,26 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             );
 
             await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync("DashboardUpdated", new { type = "finance" }, cancellationToken);
-            return Ok(req);
+            return Ok(new
+            {
+                req.Id,
+                req.RequestCode,
+                req.Title,
+                req.Description,
+                req.Category,
+                req.Amount,
+                req.DepartmentId,
+                DepartmentName = req.Department?.Name ?? req.DepartmentName ?? "Operations",
+                req.RequestedByUserId,
+                req.Status,
+                req.RejectionReason,
+                req.DisbursementNotes,
+                req.FinanceTransactionId,
+                req.ReviewedByUserId,
+                req.ReviewedAt,
+                req.CreatedAt,
+                req.UpdatedAt
+            });
         }
 
         // =========================================================================
@@ -482,8 +536,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var employees = staffList.Select(s =>
             {
                 var baseSalary = s.Salary ?? s.Designation?.BaseSalary ?? 0m;
-                var netSalary = Math.Max(0m, baseSalary + s.BonusAllowance - s.Deductions);
                 var paidRecord = periodPayments.FirstOrDefault(p => p.StaffMemberId == s.Id);
+                var netSalary = paidRecord?.NetAmount ?? baseSalary;
 
                 return new
                 {
@@ -500,13 +554,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     s.BonusAllowance,
                     s.Deductions,
                     NetSalary = netSalary,
-                    s.PaymentMethod,
+                    PaymentMethod = string.IsNullOrWhiteSpace(s.PaymentMethod) ? "BankTransfer" : s.PaymentMethod,
                     s.BankName,
                     s.BankAccountNumber,
                     s.BankRoutingOrBranch,
                     s.LastPaidAt,
                     PaidForPeriod = paidStaffSet.Contains(s.Id),
-                    LastPaymentRecord = paidRecord
+                    LastPaymentRecord = paidRecord is null ? null : new
+                    {
+                        paidRecord.Id,
+                        paidRecord.Bonus,
+                        paidRecord.Deductions,
+                        paidRecord.NetAmount,
+                        paidRecord.PaymentMethod,
+                        paidRecord.PaidAt
+                    }
                 };
             }).ToList();
 
@@ -536,9 +598,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             return Ok(new
             {
                 payPeriod = targetPeriod,
-                totalMonthlyLiability = employees.Sum(e => e.NetSalary),
+                totalMonthlyLiability = employees
+                    .Where(e => !string.Equals(e.Status, "Suspended", StringComparison.OrdinalIgnoreCase))
+                    .Sum(e => e.BaseSalary),
                 totalPaidThisPeriod = periodPayments.Where(p => p.Status == "Paid").Sum(p => p.NetAmount),
-                pendingEmployeesCount = employees.Count(e => !e.PaidForPeriod),
+                pendingEmployeesCount = employees.Count(e =>
+                    !e.PaidForPeriod &&
+                    e.BaseSalary > 0m &&
+                    !string.Equals(e.Status, "Suspended", StringComparison.OrdinalIgnoreCase)),
                 employees,
                 history
             });
@@ -560,6 +627,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             if (staff is null) return NotFound(new { message = "Staff member not found." });
 
+            if (string.Equals(staff.Status, "Terminated", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new { message = $"Cannot process payroll for terminated employee {staff.FullName}." });
+            }
+
             var alreadyPaid = await _dbContext.SalaryPayments.AnyAsync(
                 p => p.StaffMemberId == staff.Id && p.PayPeriod == targetPeriod && p.Status == "Paid", cancellationToken);
             if (alreadyPaid)
@@ -568,10 +640,18 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             var baseSalary = staff.Salary ?? staff.Designation?.BaseSalary ?? 0m;
-            var bonus = dto.Bonus ?? staff.BonusAllowance;
-            var deductions = dto.Deductions ?? staff.Deductions;
+            var bonus = dto.Bonus ?? 0m;
+            var deductions = dto.Deductions ?? 0m;
+
+            if (bonus < 0m || deductions < 0m)
+            {
+                return BadRequest(new { message = "Bonus and deductions cannot be negative." });
+            }
+
             var netAmount = Math.Max(0m, baseSalary + bonus - deductions);
-            var method = string.IsNullOrWhiteSpace(dto.PaymentMethod) ? staff.PaymentMethod : dto.PaymentMethod.Trim();
+            var method = string.IsNullOrWhiteSpace(dto.PaymentMethod)
+                ? (string.IsNullOrWhiteSpace(staff.PaymentMethod) ? "BankTransfer" : staff.PaymentMethod.Trim())
+                : dto.PaymentMethod.Trim();
 
             if (netAmount <= 0m) return BadRequest(new { message = "Net salary must be greater than zero. Update staff salary first." });
 
@@ -620,7 +700,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                         Title: $"Salary Credited ({targetPeriod}): ৳{netAmount:N0}",
                         Message: $"Your salary payment of ৳{netAmount:N0} via {method} has been disbursed.",
                         Type: "finance",
-                        Link: "/profile"
+                        Link: "/pms/my-profile"
                     ),
                     NotificationCategory.General,
                     saveToDatabase: true,
@@ -636,7 +716,26 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             );
 
             await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync("DashboardUpdated", new { type = "payroll" }, cancellationToken);
-            return Ok(payment);
+            return Ok(new
+            {
+                payment.Id,
+                payment.StaffMemberId,
+                StaffName = staff.FullName,
+                staff.StaffCode,
+                payment.PayPeriod,
+                payment.BaseSalary,
+                payment.Bonus,
+                payment.Deductions,
+                payment.NetAmount,
+                payment.PaymentMethod,
+                payment.Status,
+                payment.Notes,
+                payment.PaidByUserId,
+                payment.FinanceTransactionId,
+                payment.PaidAt,
+                payment.CreatedAt,
+                message = $"Disbursed {targetPeriod} salary of ৳{netAmount:N0} to {staff.FullName}."
+            });
         }
 
         [HttpPost("payroll/pay-bulk")]
@@ -648,9 +747,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var targetPeriod = string.IsNullOrWhiteSpace(dto.PayPeriod) ? DateTime.UtcNow.ToString("yyyy-MM") : dto.PayPeriod.Trim();
 
+            var bulkBonus = dto.Bonus ?? 0m;
+            var bulkDeductions = dto.Deductions ?? 0m;
+            if (bulkBonus < 0m || bulkDeductions < 0m)
+            {
+                return BadRequest(new { message = "Bonus and deductions cannot be negative." });
+            }
+
             var staffQuery = _dbContext.StaffMembers
                 .Include(s => s.Designation)
-                .Where(s => s.Status == "Active" || s.Status == "On Leave");
+                .Where(s => s.Status != "Terminated" && s.Status != "Suspended");
 
             if (dto.StaffMemberIds != null && dto.StaffMemberIds.Count > 0)
             {
@@ -673,17 +779,19 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 if (alreadyPaidIds.Contains(staff.Id)) continue;
 
                 var baseSalary = staff.Salary ?? staff.Designation?.BaseSalary ?? 0m;
-                var netAmount = Math.Max(0m, baseSalary + staff.BonusAllowance - staff.Deductions);
+                var netAmount = Math.Max(0m, baseSalary + bulkBonus - bulkDeductions);
                 if (netAmount <= 0m) continue;
 
-                var method = string.IsNullOrWhiteSpace(dto.PaymentMethod) ? staff.PaymentMethod : dto.PaymentMethod.Trim();
+                var method = string.IsNullOrWhiteSpace(dto.PaymentMethod)
+                    ? (string.IsNullOrWhiteSpace(staff.PaymentMethod) ? "BankTransfer" : staff.PaymentMethod.Trim())
+                    : dto.PaymentMethod.Trim();
 
                 var tx = new FinanceTransaction
                 {
                     Type = "Expense",
                     Category = "Payroll",
                     Title = $"Bulk Payroll ({targetPeriod}): {staff.FullName}",
-                    Description = $"Base ৳{baseSalary:N0} + Bonus ৳{staff.BonusAllowance:N0} - Ded ৳{staff.Deductions:N0}",
+                    Description = $"Base ৳{baseSalary:N0} + Bonus ৳{bulkBonus:N0} - Ded ৳{bulkDeductions:N0}",
                     Amount = netAmount,
                     PaymentMethod = method,
                     DepartmentId = staff.DepartmentId,
@@ -699,12 +807,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     UserId = staff.UserId,
                     PayPeriod = targetPeriod,
                     BaseSalary = baseSalary,
-                    Bonus = staff.BonusAllowance,
-                    Deductions = staff.Deductions,
+                    Bonus = bulkBonus,
+                    Deductions = bulkDeductions,
                     NetAmount = netAmount,
                     PaymentMethod = method,
                     Status = "Paid",
-                    Notes = dto.Notes?.Trim() ?? $"Bulk payroll run {targetPeriod}",
+                    Notes = string.IsNullOrWhiteSpace(dto.Notes) ? $"Bulk payroll run {targetPeriod}" : dto.Notes.Trim(),
                     PaidByUserId = caller.UserId,
                     FinanceTransactionId = tx.Id,
                     PaidAt = DateTime.UtcNow
@@ -737,7 +845,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                         Title: $"Salary Credited ({targetPeriod}): ৳{net:N0}",
                         Message: $"Your {targetPeriod} salary of ৳{net:N0} via {method} has been disbursed.",
                         Type: "finance",
-                        Link: "/profile"
+                        Link: "/pms/my-profile"
                     ),
                     NotificationCategory.General,
                     saveToDatabase: true,

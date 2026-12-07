@@ -6,8 +6,6 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
     {
         public string Id { get; set; } = string.Empty;
         public string StaffCode { get; set; } = string.Empty;
-        public string FirstName { get; set; } = string.Empty;
-        public string LastName { get; set; } = string.Empty;
         public string FullName { get; set; } = string.Empty;
         public string Email { get; set; } = string.Empty;
         public string Phone { get; set; } = string.Empty;
@@ -56,12 +54,8 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Staff
         public string? StaffCode { get; set; }
 
         [Required]
-        [MaxLength(100)]
-        public string FirstName { get; set; } = string.Empty;
-
-        [Required]
-        [MaxLength(100)]
-        public string LastName { get; set; } = string.Empty;
+        [MaxLength(200)]
+        public string FullName { get; set; } = string.Empty;
 
         [Required]
         [EmailAddress]

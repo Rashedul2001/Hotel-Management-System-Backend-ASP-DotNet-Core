@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Services.Implementations;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -349,6 +351,40 @@ public static class RoleSeeder
 
         if (changed)
         {
+            await dbContext.SaveChangesAsync();
+        }
+
+        // 5. Ensure default VIP & Loyalty Program Config exists in SystemSettings and backfill missing MembershipNumbers
+        var loyaltySetting = await dbContext.SystemSettings
+            .FirstOrDefaultAsync(s => s.Key == "LoyaltyProgramConfig");
+
+        if (loyaltySetting is null)
+        {
+            dbContext.SystemSettings.Add(new SystemSetting
+            {
+                Key = "LoyaltyProgramConfig",
+                Value = JsonSerializer.Serialize(
+                    LoyaltyService.CreateDefaultProgramSettings(),
+                    HotelSettingsService.JsonOptions),
+                UpdatedAt = DateTime.UtcNow
+            });
+            await dbContext.SaveChangesAsync();
+        }
+
+        var unnumberedProfiles = await dbContext.UserProfiles
+            .Where(p => string.IsNullOrWhiteSpace(p.MembershipNumber))
+            .ToListAsync();
+
+        if (unnumberedProfiles.Count > 0)
+        {
+            foreach (var profile in unnumberedProfiles)
+            {
+                profile.MembershipNumber = $"VEL-LOY-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+                if (profile.LifetimePoints < profile.LoyaltyPoints)
+                {
+                    profile.LifetimePoints = profile.LoyaltyPoints;
+                }
+            }
             await dbContext.SaveChangesAsync();
         }
     }

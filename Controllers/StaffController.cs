@@ -1,3 +1,4 @@
+using Hotel_Management_System_Backend_dotNet.Common.Text;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Staff;
 using Hotel_Management_System_Backend_dotNet.Entities;
@@ -94,8 +95,6 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             {
                 Id = s.Id,
                 StaffCode = s.StaffCode,
-                FirstName = s.FirstName,
-                LastName = s.LastName,
                 FullName = s.FullName,
                 Email = s.Email,
                 Phone = s.Phone,
@@ -232,6 +231,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             {
                 var term = search.Trim().ToLower();
                 query = query.Where(s =>
+                    (s.FirstName + " " + s.LastName).ToLower().Contains(term) ||
                     s.FirstName.ToLower().Contains(term) ||
                     s.LastName.ToLower().Contains(term) ||
                     s.StaffCode.ToLower().Contains(term) ||
@@ -447,7 +447,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             var normalizedEmail = dto.Email.Trim().ToLower();
-            var fullName = $"{dto.FirstName.Trim()} {dto.LastName.Trim()}".Trim();
+            var fullName = dto.FullName.Trim();
+            if (string.IsNullOrWhiteSpace(fullName))
+            {
+                return BadRequest(new { message = "Staff full name is required." });
+            }
+            var (firstName, lastName) = NameHelper.SplitFullName(fullName);
             var resolvedUserId = string.IsNullOrWhiteSpace(dto.UserId) ? null : dto.UserId.Trim();
             string? temporaryPassword = null;
 
@@ -570,8 +575,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var staff = new StaffMember
             {
                 StaffCode = staffCode,
-                FirstName = dto.FirstName.Trim(),
-                LastName = dto.LastName.Trim(),
+                FirstName = firstName,
+                LastName = lastName,
                 Email = normalizedEmail,
                 Phone = dto.Phone.Trim(),
                 EmergencyContact = dto.EmergencyContact?.Trim(),
@@ -703,10 +708,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
+            var fullName = dto.FullName.Trim();
+            if (string.IsNullOrWhiteSpace(fullName))
+            {
+                return BadRequest(new { message = "Staff full name is required." });
+            }
+            var (firstName, lastName) = NameHelper.SplitFullName(fullName);
+
             var oldValues = new { staff.StaffCode, staff.FullName, staff.Email, staff.DepartmentId, staff.DesignationId, staff.Status, staff.Shift, staff.Salary, staff.UserId };
 
-            staff.FirstName = dto.FirstName.Trim();
-            staff.LastName = dto.LastName.Trim();
+            staff.FirstName = firstName;
+            staff.LastName = lastName;
             staff.Email = dto.Email.Trim().ToLower();
             staff.Phone = dto.Phone.Trim();
             staff.EmergencyContact = dto.EmergencyContact?.Trim();
@@ -792,6 +804,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             staff.UpdatedAt = DateTime.UtcNow;
+
+            var headedDepartments = await _dbContext.Departments
+                .Where(d => d.HeadStaffId == staff.Id)
+                .ToListAsync();
+            foreach (var d in headedDepartments)
+            {
+                d.HeadOfDepartment = staff.FullName;
+            }
 
             if (!string.IsNullOrWhiteSpace(staff.UserId))
             {
@@ -944,6 +964,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
             staff.UpdatedAt = DateTime.UtcNow;
 
+            var headedDepartments = await _dbContext.Departments
+                .Where(d => d.HeadStaffId == staff.Id)
+                .ToListAsync();
+            foreach (var d in headedDepartments)
+            {
+                d.HeadOfDepartment = staff.FullName;
+            }
+
             if (!string.IsNullOrWhiteSpace(staff.UserId))
             {
                 var linkedUser = await _userManager.FindByIdAsync(staff.UserId);
@@ -998,6 +1026,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var oldShift = staff.Shift;
             staff.Shift = dto.Shift.Trim();
             staff.UpdatedAt = DateTime.UtcNow;
+
+            var headedDepartments = await _dbContext.Departments
+                .Where(d => d.HeadStaffId == staff.Id)
+                .ToListAsync();
+            foreach (var d in headedDepartments)
+            {
+                d.HeadOfDepartment = staff.FullName;
+            }
             await _dbContext.SaveChangesAsync();
 
             await _auditService.LogAsync(
@@ -1084,6 +1120,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
 
             staff.UpdatedAt = DateTime.UtcNow;
+
+            var headedDepartments = await _dbContext.Departments
+                .Where(d => d.HeadStaffId == staff.Id)
+                .ToListAsync();
+            foreach (var d in headedDepartments)
+            {
+                d.HeadOfDepartment = staff.FullName;
+            }
             await _dbContext.SaveChangesAsync();
 
             await _auditService.LogAsync(

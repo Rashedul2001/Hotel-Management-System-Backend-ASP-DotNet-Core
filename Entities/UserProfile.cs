@@ -86,10 +86,22 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         }
 
         // Loyalty Details
+        [MaxLength(30)]
+        public string? MembershipNumber { get; set; }
+
         [MaxLength(50)]
         public string LoyaltyTier { get; set; } = "Guest";
 
         public int LoyaltyPoints { get; set; } = 0;
+
+        public int LifetimePoints { get; set; } = 0;
+
+        public bool IsVipOverride { get; set; } = false;
+
+        [MaxLength(500)]
+        public string? VipNotes { get; set; }
+
+        public DateTime? TierUpdatedAt { get; set; }
 
         // Notification & Communication Preferences
         public bool EmailNotificationsEnabled { get; set; } = true;

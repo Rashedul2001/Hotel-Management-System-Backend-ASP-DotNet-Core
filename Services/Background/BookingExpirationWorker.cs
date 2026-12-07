@@ -1,5 +1,6 @@
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hotel_Management_System_Backend_dotNet.Services.Background
@@ -34,6 +35,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Background
         {
             using var scope = _scopeFactory.CreateScope();
             var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            var loyaltyService = scope.ServiceProvider.GetRequiredService<ILoyaltyService>();
 
             var now = DateTime.UtcNow;
 
@@ -52,6 +54,16 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Background
                 }
 
                 await dbContext.SaveChangesAsync(cancellationToken);
+
+                foreach (var booking in expiredBookings.Where(b => b.PointsRedeemed > 0))
+                {
+                    await loyaltyService.RefundPointsForBookingAsync(
+                        booking,
+                        "Pending payment expired",
+                        null,
+                        cancellationToken);
+                }
+
                 _logger.LogInformation("Cancelled {Count} expired pending bookings.", expiredBookings.Count);
             }
         }

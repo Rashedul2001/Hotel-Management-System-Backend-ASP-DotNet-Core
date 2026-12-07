@@ -31,7 +31,8 @@ public class ProfileController(
     IMemoryCache cache,
     IEmailService emailService,
     IAuditService auditService,
-    INotificationDispatcher notificationDispatcher) : ControllerBase
+    INotificationDispatcher notificationDispatcher,
+    ILoyaltyService loyaltyService) : ControllerBase
 {
     private readonly UserManager<ApplicationUser> _userManager = userManager;
     private readonly SignInManager<ApplicationUser> _signInManager = signInManager;
@@ -43,6 +44,7 @@ public class ProfileController(
     private readonly IEmailService _emailService = emailService;
     private readonly IAuditService _auditService = auditService;
     private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+    private readonly ILoyaltyService _loyaltyService = loyaltyService;
 
     private const long MaxFileSize = 5 * 1024 * 1024;
 
@@ -1216,24 +1218,9 @@ public class ProfileController(
     // PRIVATE HELPERS
     // =========================================================
 
-    private async Task<UserProfile> GetOrCreateProfileAsync(string userId)
+    private Task<UserProfile> GetOrCreateProfileAsync(string userId)
     {
-        var profile = await _dbContext.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId);
-        if (profile is null)
-        {
-            profile = new UserProfile
-            {
-                UserId = userId,
-                LoyaltyTier = "Guest",
-                LoyaltyPoints = 0,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow
-            };
-            _dbContext.UserProfiles.Add(profile);
-            await _dbContext.SaveChangesAsync();
-        }
-
-        return profile;
+        return _loyaltyService.EnsureMemberProfileAsync(userId);
     }
 
     private static ProfileResponseDto MapToProfileResponse(
@@ -1278,8 +1265,16 @@ public class ProfileController(
             SmokingPreference = profile.SmokingPreference,
             AccessibilityNeeds = profile.AccessibilityNeeds,
             FavoriteRoomIds = profile.GetFavoriteRoomIds(),
+            MembershipNumber = profile.MembershipNumber,
             LoyaltyTier = profile.LoyaltyTier,
             LoyaltyPoints = profile.LoyaltyPoints,
+            LifetimePoints = profile.LifetimePoints,
+            IsVip = profile.IsVipOverride ||
+                    profile.LoyaltyTier.Equals("Gold", StringComparison.OrdinalIgnoreCase) ||
+                    profile.LoyaltyTier.Equals("Platinum", StringComparison.OrdinalIgnoreCase) ||
+                    profile.LoyaltyTier.Equals("VIP", StringComparison.OrdinalIgnoreCase),
+            IsVipOverride = profile.IsVipOverride,
+            VipNotes = profile.VipNotes,
             ConnectedAccounts = connected,
             NotificationPreferences = new NotificationPreferencesDto
             {

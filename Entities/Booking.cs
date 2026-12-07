@@ -57,6 +57,9 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         public string BookingSource { get; set; } = "Website"; // Website | WalkIn | Phone | Corporate
         public string? CreatedByStaffId { get; set; }
         public decimal DiscountAmount { get; set; } = 0m;
+        public decimal LoyaltyDiscountAmount { get; set; } = 0m;
+        public int PointsRedeemed { get; set; } = 0;
+        public int PointsEarned { get; set; } = 0;
         public decimal TaxAmount { get; set; } = 0m;
 
         public ICollection<FolioCharge> FolioCharges { get; set; } = new List<FolioCharge>();

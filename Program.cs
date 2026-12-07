@@ -68,6 +68,7 @@ builder.Services.Configure<VapidSettings>(
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddScoped<INotificationDispatcher, NotificationDispatcher>();
 builder.Services.AddScoped<IPmsAccessService, PmsAccessService>();
+builder.Services.AddScoped<ILoyaltyService, LoyaltyService>();
 
 builder.Services.Configure<SSLCommerzSettings>(
     builder.Configuration.GetSection("SSLCommerz")

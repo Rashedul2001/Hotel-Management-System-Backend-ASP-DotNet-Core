@@ -1,4 +1,5 @@
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Text;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.UserManagement;
 using Hotel_Management_System_Backend_dotNet.Entities;
@@ -37,14 +38,6 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly ILogger<UsersManagementController> _logger = logger;
 
         private string GetFrontendBaseUrl() => (_configuration["Frontend:BaseUrl"] ?? "http://localhost:3000").TrimEnd('/');
-
-        private static (string FirstName, string LastName) SplitFullName(string fullName)
-        {
-            var parts = fullName.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 0) return ("Staff", "Member");
-            if (parts.Length == 1) return (parts[0], "-");
-            return (parts[0], string.Join(" ", parts.Skip(1)));
-        }
 
         private static (List<string> CanonicalRoles, string? ErrorMessage) ValidateAndNormalizeRoles(IEnumerable<string>? requestedRoles)
         {
@@ -125,6 +118,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             [FromQuery] string? search,
             [FromQuery] string? role,
             [FromQuery] string? departmentId,
+            [FromQuery] bool excludeGuests = false,
             [FromQuery] int page = 1,
             [FromQuery] int limit = 50)
         {
@@ -165,6 +159,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             foreach (var user in allUsers)
             {
                 var roles = (await _userManager.GetRolesAsync(user)).ToList();
+
+                if (excludeGuests &&
+                    (roles.Any(r => r.Equals(Roles.Guest, StringComparison.OrdinalIgnoreCase)) ||
+                     !roles.Any(Roles.IsPmsRole)))
+                {
+                    continue;
+                }
 
                 if (!string.IsNullOrWhiteSpace(role) && role.ToLower() != "all")
                 {
@@ -380,7 +381,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             // Two-way link or auto-create Staff profile when requested
             if (staffToLink != null)
             {
-                var (first, last) = SplitFullName(user.FullName);
+                var (first, last) = NameHelper.SplitFullName(user.FullName);
                 staffToLink.UserId = user.Id;
                 staffToLink.FirstName = first;
                 staffToLink.LastName = last;
@@ -394,7 +395,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
             else if (dto.CreateStaffProfile && requestedRoles.Any(Roles.IsPmsRole))
             {
-                var (first, last) = SplitFullName(user.FullName);
+                var (first, last) = NameHelper.SplitFullName(user.FullName);
                 var newStaff = new StaffMember
                 {
                     StaffCode = await GenerateNextStaffCodeAsync(),
@@ -517,7 +518,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     s.UpdatedAt = DateTime.UtcNow;
                 }
 
-                var (first, last) = SplitFullName(user.FullName);
+                var (first, last) = NameHelper.SplitFullName(user.FullName);
                 targetStaff.UserId = id;
                 targetStaff.FirstName = first;
                 targetStaff.LastName = last;
@@ -537,7 +538,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 var linked = await _dbContext.StaffMembers.FirstOrDefaultAsync(s => s.UserId == id);
                 if (linked != null)
                 {
-                    var (first, last) = SplitFullName(user.FullName);
+                    var (first, last) = NameHelper.SplitFullName(user.FullName);
                     linked.FirstName = first;
                     linked.LastName = last;
                     linked.Email = user.Email ?? linked.Email;
@@ -666,10 +667,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPost("{id}/department")]
         public async Task<IActionResult> AssignDepartment(string id, [FromBody] AssignUserDepartmentRequestDto dto)
         {
-            var (_, user, _, authErr) = await AuthorizeTargetMutationAsync(id);
+            var (_, user, targetRoles, authErr) = await AuthorizeTargetMutationAsync(id);
             if (authErr != null || user == null)
             {
                 return authErr!;
+            }
+
+            if (targetRoles.Any(r => r.Equals(Roles.Guest, StringComparison.OrdinalIgnoreCase)) ||
+                !targetRoles.Any(Roles.IsPmsRole))
+            {
+                return BadRequest(new { message = "Guest accounts cannot be assigned to internal hotel departments." });
             }
 
             var deptId = string.IsNullOrWhiteSpace(dto.DepartmentId) ? null : dto.DepartmentId.Trim();

@@ -32,8 +32,13 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Profile
         public string? AccessibilityNeeds { get; set; }
         public List<string> FavoriteRoomIds { get; set; } = [];
 
+        public string? MembershipNumber { get; set; }
         public string LoyaltyTier { get; set; } = "Guest";
         public int LoyaltyPoints { get; set; }
+        public int LifetimePoints { get; set; }
+        public bool IsVip { get; set; }
+        public bool IsVipOverride { get; set; }
+        public string? VipNotes { get; set; }
 
         public NotificationPreferencesDto NotificationPreferences { get; set; } = new();
         public ConnectedAccountsDto ConnectedAccounts { get; set; } = new();

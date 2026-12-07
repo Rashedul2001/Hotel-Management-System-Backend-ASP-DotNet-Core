@@ -265,6 +265,9 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Property<bool>("IsBookingForSomeoneElse")
                         .HasColumnType("boolean");
 
+                    b.Property<decimal>("LoyaltyDiscountAmount")
+                        .HasColumnType("numeric");
+
                     b.Property<int?>("OfferId")
                         .HasColumnType("integer");
 
@@ -279,6 +282,12 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
 
                     b.Property<string>("PaymentSessionKey")
                         .HasColumnType("text");
+
+                    b.Property<int>("PointsEarned")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("PointsRedeemed")
+                        .HasColumnType("integer");
 
                     b.Property<DateTime?>("ReviewReminderSentAt")
                         .HasColumnType("timestamp with time zone");
@@ -1136,6 +1145,54 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.ToTable("LostAndFoundItems");
                 });
 
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.LoyaltyTransaction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("BalanceAfter")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("BookingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<int>("PointsDelta")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TransactionType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BookingId");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("LoyaltyTransactions");
+                });
+
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.MaintenanceWorkOrder", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1972,11 +2029,17 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Property<string>("FavoriteRoomIds")
                         .HasColumnType("text");
 
+                    b.Property<bool>("IsVipOverride")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTime?>("LastLoginAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("LastPasswordChange")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("LifetimePoints")
+                        .HasColumnType("integer");
 
                     b.Property<int>("LoyaltyPoints")
                         .HasColumnType("integer");
@@ -1985,6 +2048,10 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .IsRequired()
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<string>("MembershipNumber")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<string>("NationalId")
                         .HasMaxLength(50)
@@ -2030,12 +2097,19 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<DateTime?>("TierUpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("UserId")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<string>("VipNotes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
 
                     b.HasKey("Id");
 
@@ -2338,6 +2412,24 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Room");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.LoyaltyTransaction", b =>
+                {
+                    b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.Booking", "Booking")
+                        .WithMany()
+                        .HasForeignKey("BookingId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ApplicationUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Booking");
+
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.MaintenanceWorkOrder", b =>

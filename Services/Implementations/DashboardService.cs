@@ -268,6 +268,10 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
             decimal? adr = null;
             decimal? revPar = null;
             double? revenueChangePct = null;
+            decimal? periodTotalExpenses = null;
+            decimal? periodPayrollExpenses = null;
+            decimal? periodOperationalExpenses = null;
+            double? expensesChangePct = null;
             FinancialOverviewDto? financials = null;
 
             if (canViewFinancials)
@@ -285,6 +289,19 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                 periodRoomRevenue = roomRev;
                 periodServiceRevenue = serviceRev;
                 periodRealizedRevenue = roomRev + serviceRev + otherIncome;
+
+                var periodExp = ComputeExpenseBreakdown(financeTransactions, window.StartDate, window.EndDate);
+                periodTotalExpenses = periodExp.TotalExpenses;
+                periodPayrollExpenses = periodExp.PayrollExpenses;
+                periodOperationalExpenses = periodExp.OperationalExpenses;
+
+                var prevExp = ComputeExpenseBreakdown(financeTransactions, window.PrevStartDate, window.PrevEndDate).TotalExpenses;
+                if (prevExp > 0m)
+                {
+                    expensesChangePct = Math.Round(
+                        (double)(periodExp.TotalExpenses - prevExp) / (double)prevExp * 100,
+                        1);
+                }
 
                 if (window.NormPeriod == "today")
                 {
@@ -425,6 +442,10 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     TodaysRoomRevenue = periodRoomRevenue,
                     TodaysServiceRevenue = periodServiceRevenue,
                     RevenueChangePercentage = revenueChangePct,
+                    TodaysExpenses = periodTotalExpenses,
+                    TodaysPayrollExpenses = periodPayrollExpenses,
+                    TodaysOperationalExpenses = periodOperationalExpenses,
+                    ExpensesChangePercentage = expensesChangePct,
                     AverageDailyRate = adr,
                     RevPar = revPar,
                     PeriodTitlePrefix = window.PeriodTitlePrefix,
@@ -669,8 +690,11 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                 .Select(s => new { s.Id, s.Status })
                 .ToListAsync(cancellationToken);
 
-            var activeStaffIds = staffList
-                .Where(s => string.Equals(s.Status, "Active", StringComparison.OrdinalIgnoreCase))
+            var activeStaffCount = staffList.Count(s => string.Equals(s.Status, "Active", StringComparison.OrdinalIgnoreCase));
+            var payrollEligibleIds = staffList
+                .Where(s =>
+                    !string.Equals(s.Status, "Terminated", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(s.Status, "Suspended", StringComparison.OrdinalIgnoreCase))
                 .Select(s => s.Id)
                 .ToList();
             var onLeaveStaff = staffList.Count(s => string.Equals(s.Status, "On Leave", StringComparison.OrdinalIgnoreCase));
@@ -683,7 +707,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                 .Distinct()
                 .ToListAsync(cancellationToken);
 
-            var unpaidPayrollCount = activeStaffIds.Count(id => !paidStaffIds.Contains(id));
+            var unpaidPayrollCount = payrollEligibleIds.Count(id => !paidStaffIds.Contains(id));
 
             var activeOffersCount = await _dbContext.Offers
                 .AsNoTracking()
@@ -700,7 +724,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                 TotalReviewsCount = reviews.Count,
                 RecentLowRatingCount = lowRatings30d,
                 TotalStaffCount = staffList.Count,
-                ActiveStaffCount = activeStaffIds.Count,
+                ActiveStaffCount = activeStaffCount,
                 OnLeaveStaffCount = onLeaveStaff,
                 UnpaidPayrollCountThisMonth = unpaidPayrollCount,
                 ActiveOffersCount = activeOffersCount
@@ -813,6 +837,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                 var targetDate = today.AddDays(-i);
                 var dayRoomRev = ComputeProRatedRoomRevenue(dbBookings, targetDate, targetDate);
                 var dayOrders = SumPaidServiceRevenue(roomOrders, targetDate, targetDate);
+                var dayExp = ComputeExpenseBreakdown(financeTransactions, targetDate, targetDate);
                 var dayOccupied = CountOccupiedRoomNights(dbBookings, targetDate, targetDate);
                 var dayOccRate = sellableRooms > 0 ? Math.Round((double)dayOccupied / sellableRooms * 100, 1) : 0.0;
 
@@ -821,6 +846,8 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     PeriodLabel = targetDate.ToString("ddd, dd MMM"),
                     RoomRevenue = dayRoomRev,
                     ServiceRevenue = dayOrders,
+                    PayrollExpenses = dayExp.PayrollExpenses,
+                    OperationalExpenses = dayExp.OperationalExpenses,
                     OccupancyRate = dayOccRate
                 });
             }
@@ -832,6 +859,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                 var weekStart = weekEnd.AddDays(-6);
                 var weekRoomRev = ComputeProRatedRoomRevenue(dbBookings, weekStart, weekEnd);
                 var weekOrders = SumPaidServiceRevenue(roomOrders, weekStart, weekEnd);
+                var weekExp = ComputeExpenseBreakdown(financeTransactions, weekStart, weekEnd);
                 var weekOccNights = CountOccupiedRoomNights(dbBookings, weekStart, weekEnd);
                 var weekOccRate = (sellableRooms * 7) > 0
                     ? Math.Round((double)weekOccNights / (sellableRooms * 7) * 100, 1)
@@ -842,6 +870,8 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     PeriodLabel = $"Wk of {weekStart:dd MMM}",
                     RoomRevenue = Math.Round(weekRoomRev, 0),
                     ServiceRevenue = Math.Round(weekOrders, 0),
+                    PayrollExpenses = Math.Round(weekExp.PayrollExpenses, 0),
+                    OperationalExpenses = Math.Round(weekExp.OperationalExpenses, 0),
                     OccupancyRate = weekOccRate
                 });
             }
@@ -856,6 +886,7 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
 
                 var monthRoomRev = ComputeProRatedRoomRevenue(dbBookings, mStart, mEnd);
                 var monthOrders = SumPaidServiceRevenue(roomOrders, mStart, mEnd);
+                var monthExp = ComputeExpenseBreakdown(financeTransactions, mStart, mEnd);
                 var mOccNights = CountOccupiedRoomNights(dbBookings, mStart, mEnd);
                 var mOccRate = (sellableRooms * mDays) > 0
                     ? Math.Round((double)mOccNights / (sellableRooms * mDays) * 100, 1)
@@ -866,6 +897,8 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     PeriodLabel = targetMonth.ToString("MMM yyyy"),
                     RoomRevenue = Math.Round(monthRoomRev, 0),
                     ServiceRevenue = Math.Round(monthOrders, 0),
+                    PayrollExpenses = Math.Round(monthExp.PayrollExpenses, 0),
+                    OperationalExpenses = Math.Round(monthExp.OperationalExpenses, 0),
                     OccupancyRate = mOccRate
                 });
             }
@@ -875,11 +908,8 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
             var monthlyRevenue = ComputeProRatedRoomRevenue(dbBookings, monthStart, monthEnd)
                                  + SumPaidServiceRevenue(roomOrders, monthStart, monthEnd);
 
-            var periodExpenses = financeTransactions
-                .Where(ft => ft.Type == "Expense" &&
-                             DateOnly.FromDateTime(BdTimeHelper.ToBdTime(ft.TransactionDate)) >= window.StartDate &&
-                             DateOnly.FromDateTime(BdTimeHelper.ToBdTime(ft.TransactionDate)) <= window.EndDate)
-                .Sum(ft => ft.Amount);
+            var periodExpBreakdown = ComputeExpenseBreakdown(financeTransactions, window.StartDate, window.EndDate);
+            var monthlyExpenses = ComputeExpenseBreakdown(financeTransactions, monthStart, monthEnd).TotalExpenses;
 
             var periodRefundRows = folioPayments
                 .Where(fp => string.Equals(fp.TransactionType, "Refund", StringComparison.OrdinalIgnoreCase) &&
@@ -908,7 +938,13 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                 OutstandingGuestBalances = outstandingGuestBalances,
                 Refunds = periodRefundRows.Sum(r => r.Amount),
                 RefundsCount = periodRefundRows.Count,
-                Expenses = periodExpenses,
+                Expenses = periodExpBreakdown.TotalExpenses,
+                PayrollExpenses = periodExpBreakdown.PayrollExpenses,
+                OperationalExpenses = periodExpBreakdown.OperationalExpenses,
+                MonthlyExpenses = monthlyExpenses,
+                ExpensesCount = periodExpBreakdown.Count,
+                TopExpenseCategory = periodExpBreakdown.TopCategory,
+                TopExpenseCategoryAmount = periodExpBreakdown.TopCategoryAmount,
                 DailyTrends = dailyTrends,
                 WeeklyTrends = weeklyTrends,
                 MonthlyTrends = monthlyTrends
@@ -1200,6 +1236,46 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Implementations
                     DateOnly.FromDateTime(BdTimeHelper.ToBdTime(o.OrderTime)) >= rangeStart &&
                     DateOnly.FromDateTime(BdTimeHelper.ToBdTime(o.OrderTime)) <= rangeEnd)
                 .Sum(o => o.TotalAmount);
+        }
+
+        private readonly record struct ExpenseBreakdown(
+            decimal TotalExpenses,
+            decimal PayrollExpenses,
+            decimal OperationalExpenses,
+            int Count,
+            string TopCategory,
+            decimal TopCategoryAmount);
+
+        private static ExpenseBreakdown ComputeExpenseBreakdown(
+            IEnumerable<FinanceTransaction> financeTransactions,
+            DateOnly rangeStart,
+            DateOnly rangeEnd)
+        {
+            var matched = financeTransactions
+                .Where(ft =>
+                    string.Equals(ft.Type, "Expense", StringComparison.OrdinalIgnoreCase) &&
+                    DateOnly.FromDateTime(BdTimeHelper.ToBdTime(ft.TransactionDate)) >= rangeStart &&
+                    DateOnly.FromDateTime(BdTimeHelper.ToBdTime(ft.TransactionDate)) <= rangeEnd)
+                .ToList();
+
+            if (matched.Count == 0)
+            {
+                return new ExpenseBreakdown(0m, 0m, 0m, 0, "None", 0m);
+            }
+
+            var payroll = matched
+                .Where(ft => string.Equals(ft.Category, "Payroll", StringComparison.OrdinalIgnoreCase))
+                .Sum(ft => ft.Amount);
+            var total = matched.Sum(ft => ft.Amount);
+            var operational = Math.Max(0m, total - payroll);
+
+            var topGroup = matched
+                .GroupBy(ft => string.IsNullOrWhiteSpace(ft.Category) ? "Other" : ft.Category.Trim())
+                .Select(g => new { Category = g.Key, Amount = g.Sum(x => x.Amount) })
+                .OrderByDescending(g => g.Amount)
+                .First();
+
+            return new ExpenseBreakdown(total, payroll, operational, matched.Count, topGroup.Category, topGroup.Amount);
         }
 
         private static (decimal TotalCharges, decimal BalanceDue, string PaymentStatus) ComputeFolioNumbers(

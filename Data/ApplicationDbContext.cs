@@ -39,6 +39,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<SalaryPayment> SalaryPayments { get; set; }
         public DbSet<FolioCharge> FolioCharges { get; set; }
         public DbSet<FolioPayment> FolioPayments { get; set; }
+        public DbSet<LoyaltyTransaction> LoyaltyTransactions { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -291,6 +292,22 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                     .HasForeignKey(fp => fp.BookingId)
                     .OnDelete(DeleteBehavior.Cascade);
                 entity.HasIndex(fp => fp.BookingId);
+            });
+
+            builder.Entity<LoyaltyTransaction>(entity =>
+            {
+                entity.HasKey(lt => lt.Id);
+                entity.HasOne(lt => lt.User)
+                    .WithMany()
+                    .HasForeignKey(lt => lt.UserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(lt => lt.Booking)
+                    .WithMany()
+                    .HasForeignKey(lt => lt.BookingId)
+                    .OnDelete(DeleteBehavior.SetNull);
+                entity.HasIndex(lt => lt.UserId);
+                entity.HasIndex(lt => lt.BookingId);
+                entity.HasIndex(lt => lt.CreatedAt);
             });
         }
 

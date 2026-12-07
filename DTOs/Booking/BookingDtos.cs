@@ -9,8 +9,6 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
 
         public bool BookingForSomeoneElse { get; set; }
         public string? GuestFullName { get; set; }
-        public string? GuestFirstName { get; set; }
-        public string? GuestLastName { get; set; }
         public string? GuestNidNumber { get; set; }
         public string? GuestEmail { get; set; }
         public string? GuestPhone { get; set; }
@@ -18,6 +16,7 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
         public string? SpecialRequests { get; set; }
         public string? ArrivalTime { get; set; }
         public int? OfferId { get; set; }
+        public int? RedeemPoints { get; set; }
     }
 
     public class BookingResponseDto
@@ -56,6 +55,13 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
         public string BookingSource { get; set; } = "Website";
         public decimal AmountPaid { get; set; }
         public decimal BalanceDue { get; set; }
+        public string? GuestLoyaltyTier { get; set; }
+        public string? GuestMembershipNumber { get; set; }
+        public bool IsVipGuest { get; set; }
+        public string? GuestVipNotes { get; set; }
+        public decimal LoyaltyDiscountAmount { get; set; }
+        public int PointsRedeemed { get; set; }
+        public int PointsEarned { get; set; }
         public DateTime CreatedAt { get; set; }
         public DateTime UpdatedAt { get; set; }
     }

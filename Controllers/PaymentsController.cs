@@ -17,6 +17,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         IAuditService auditService,
         IEmailService emailService,
         INotificationDispatcher notificationDispatcher,
+        ILoyaltyService loyaltyService,
         ILogger<PaymentsController> logger) : ControllerBase
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
@@ -25,6 +26,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         private readonly IAuditService _auditService = auditService;
         private readonly IEmailService _emailService = emailService;
         private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
+        private readonly ILoyaltyService _loyaltyService = loyaltyService;
         private readonly ILogger<PaymentsController> _logger = logger;
 
         private string GetFrontendBaseUrl()
@@ -268,6 +270,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 booking.Status = BookingStatus.Cancelled;
                 booking.UpdatedAt = now;
                 await _dbContext.SaveChangesAsync();
+                await _loyaltyService.RefundPointsForBookingAsync(booking, "Payment window expired", booking.UserId);
 
                 return Redirect($"{GetFrontendBaseUrl()}/checkout?room={booking.RoomId}&error=payment_expired");
             }
@@ -348,6 +351,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     booking.Status = BookingStatus.Cancelled;
                     booking.UpdatedAt = DateTime.UtcNow;
                     await _dbContext.SaveChangesAsync();
+                    await _loyaltyService.RefundPointsForBookingAsync(booking, "Online payment failed", booking.UserId);
 
                     await _auditService.LogAsync(
                         action: "PaymentFailed",
@@ -390,6 +394,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     booking.Status = BookingStatus.Cancelled;
                     booking.UpdatedAt = DateTime.UtcNow;
                     await _dbContext.SaveChangesAsync();
+                    await _loyaltyService.RefundPointsForBookingAsync(booking, "Online payment cancelled by guest", booking.UserId);
 
                     await _auditService.LogAsync(
                         action: "PaymentCancelled",
