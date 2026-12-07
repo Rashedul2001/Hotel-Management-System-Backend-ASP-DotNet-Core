@@ -53,17 +53,23 @@ namespace Hotel_Management_System_Backend_dotNet.Services.Background
                     booking.UpdatedAt = now;
                 }
 
-                await dbContext.SaveChangesAsync(cancellationToken);
-
                 foreach (var booking in expiredBookings.Where(b => b.PointsRedeemed > 0))
                 {
-                    await loyaltyService.RefundPointsForBookingAsync(
-                        booking,
-                        "Pending payment expired",
-                        null,
-                        cancellationToken);
+                    try
+                    {
+                        await loyaltyService.RefundPointsForBookingAsync(
+                            booking,
+                            "Pending payment expired",
+                            null,
+                            cancellationToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to refund redeemed loyalty points for expired booking {BookingId}", booking.Id);
+                    }
                 }
 
+                await dbContext.SaveChangesAsync(cancellationToken);
                 _logger.LogInformation("Cancelled {Count} expired pending bookings.", expiredBookings.Count);
             }
         }

@@ -92,9 +92,11 @@ public class ProfileController(
                 RoomName = b.Room != null ? b.Room.Name : "Room",
                 CheckIn = b.CheckInDate.ToString("yyyy-MM-dd"),
                 CheckOut = b.CheckOutDate.ToString("yyyy-MM-dd"),
-                Status = b.Status == BookingStatus.Confirmed ? "Confirmed" :
+                Status = b.Status == BookingStatus.CheckedIn ? "Checked In" :
+                         b.Status == BookingStatus.Confirmed ? "Confirmed" :
                          b.Status == BookingStatus.Completed ? "Completed" :
-                         b.Status == BookingStatus.Cancelled ? "Cancelled" : "Pending",
+                         b.Status == BookingStatus.Cancelled ? "Cancelled" :
+                         b.Status == BookingStatus.NoShow ? "No-Show" : "Pending",
                 Amount = b.TotalPrice ,
                 Currency = "৳"
             })
@@ -759,14 +761,18 @@ public class ProfileController(
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to send reset password email via SMTP; demo code provided.");
+            _logger.LogWarning(ex, "Failed to send reset password email via SMTP.");
+            return StatusCode(StatusCodes.Status502BadGateway, new
+            {
+                success = false,
+                message = "Unable to deliver password reset code right now. Please try again later."
+            });
         }
 
         return Ok(new
         {
             success = true,
-            message = $"Password reset code sent to {user.Email}.",
-            demoCode = code
+            message = $"Password reset code sent to {user.Email}."
         });
     }
 
@@ -1150,6 +1156,14 @@ public class ProfileController(
             {
                 return BadRequest(new { message = "Current password is incorrect." });
             }
+        }
+
+        var hasActiveStay = await _dbContext.Bookings.AnyAsync(
+            b => b.UserId == user.Id && (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn),
+            cancellationToken);
+        if (hasActiveStay)
+        {
+            return BadRequest(new { message = "Accounts with active or upcoming confirmed stays cannot be deleted until checked out or cancelled." });
         }
 
         var capturedEmail = user.Email;

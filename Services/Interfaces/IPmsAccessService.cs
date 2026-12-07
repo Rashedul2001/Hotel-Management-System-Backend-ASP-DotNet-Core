@@ -83,16 +83,6 @@ public sealed record PmsCallerContext(
             {
                 return true;
             }
-
-            if (rawScope.Contains("HotelService", StringComparison.OrdinalIgnoreCase) ||
-                rawScope.Contains("Hotel Service", StringComparison.OrdinalIgnoreCase))
-            {
-                if (string.Equals(DepartmentScope, DepartmentScopes.Housekeeping, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(DepartmentScope, DepartmentScopes.Maintenance, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
         }
 
         if (!string.IsNullOrWhiteSpace(DepartmentName) &&

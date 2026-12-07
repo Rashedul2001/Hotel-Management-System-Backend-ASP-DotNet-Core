@@ -354,20 +354,6 @@ public class ContactController(
                 saveToDatabase: true,
                 cancellationToken: cancellationToken);
         }
-        else
-        {
-            _context.Notifications.Add(new Notification
-            {
-                TargetRole = "Guest",
-                Title = $"Response: {contact.Subject}",
-                Message = contact.ReplyMessage,
-                Type = "contact",
-                Link = "/contact",
-                IsRead = false,
-                CreatedAt = DateTime.UtcNow
-            });
-            await _context.SaveChangesAsync(cancellationToken);
-        }
 
         // 3. Create & push confirmation notification only to relevant role(s)
         await _notificationDispatcher.DispatchToStaffAsync(

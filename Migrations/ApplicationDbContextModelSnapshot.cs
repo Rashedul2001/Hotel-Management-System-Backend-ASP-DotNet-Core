@@ -314,7 +314,6 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("UserId")
-                        .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("Id");
@@ -819,7 +818,6 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasColumnType("character varying(40)");
 
                     b.Property<string>("RequestedByUserId")
-                        .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
@@ -1676,7 +1674,6 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasColumnType("character varying(40)");
 
                     b.Property<string>("StaffMemberId")
-                        .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
@@ -1694,6 +1691,10 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.HasIndex("PayPeriod");
 
                     b.HasIndex("StaffMemberId");
+
+                    b.HasIndex("StaffMemberId", "PayPeriod")
+                        .IsUnique()
+                        .HasFilter("\"StaffMemberId\" IS NOT NULL");
 
                     b.ToTable("SalaryPayments");
                 });
@@ -1842,7 +1843,6 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<string>("AssignedByUserId")
-                        .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
@@ -2292,8 +2292,7 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ApplicationUser", "User")
                         .WithMany()
                         .HasForeignKey("UserId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Offer");
 
@@ -2364,8 +2363,7 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ApplicationUser", "RequestedByUser")
                         .WithMany()
                         .HasForeignKey("RequestedByUserId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Department");
 
@@ -2498,8 +2496,7 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.StaffMember", "StaffMember")
                         .WithMany()
                         .HasForeignKey("StaffMemberId")
-                        .OnDelete(DeleteBehavior.Cascade)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("StaffMember");
                 });
@@ -2533,8 +2530,7 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ApplicationUser", "AssignedByUser")
                         .WithMany()
                         .HasForeignKey("AssignedByUserId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ApplicationUser", "AssignedToUser")
                         .WithMany()

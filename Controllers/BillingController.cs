@@ -358,16 +358,52 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         {
             var booking = await _dbContext.Bookings
                 .Include(b => b.Room)
+                .Include(b => b.FolioCharges)
+                .Include(b => b.FolioPayments)
                 .FirstOrDefaultAsync(b => b.Id == bookingId, cancellationToken);
 
             if (booking is null) return NotFound(new { message = "Reservation not found." });
 
+            if (booking.Status is BookingStatus.Cancelled or BookingStatus.NoShow)
+            {
+                return BadRequest(new { message = $"Cannot post charges to a '{booking.Status}' reservation." });
+            }
+
             var user = await _userManager.GetUserAsync(User);
+            var isDiscount = string.Equals(dto.Category, "Discount", StringComparison.OrdinalIgnoreCase);
             var qty = Math.Max(1, dto.Quantity);
             var rawAmount = dto.Amount ?? (dto.UnitPrice * qty);
-            var finalAmount = string.Equals(dto.Category, "Discount", StringComparison.OrdinalIgnoreCase) && rawAmount > 0m
+            if (!isDiscount && rawAmount <= 0m)
+            {
+                return BadRequest(new { message = "Charge amount must be positive (use category 'Discount' for credits)." });
+            }
+
+            var finalAmount = isDiscount && rawAmount > 0m
                 ? -rawAmount
                 : rawAmount;
+
+            // Materialize implicit legacy room payment before adding folio charge so paid credit is preserved
+            var isLegacyWeb = string.Equals(booking.BookingSource, "Website", StringComparison.OrdinalIgnoreCase) &&
+                              booking.Status is BookingStatus.Confirmed or BookingStatus.CheckedIn or BookingStatus.Completed;
+            if ((booking.PaidAt.HasValue || isLegacyWeb) && booking.FolioPayments.Count == 0)
+            {
+                var implicitPaid = Math.Max(0m, (decimal)booking.TotalPrice + booking.TaxAmount - booking.DiscountAmount);
+                if (implicitPaid > 0m)
+                {
+                    var initialRow = new FolioPayment
+                    {
+                        BookingId = bookingId,
+                        TransactionType = "Payment",
+                        PaymentMethod = booking.PaymentMethod ?? "SSLCommerz",
+                        Amount = implicitPaid,
+                        ReferenceNumber = booking.BankTransactionId ?? booking.TransactionId ?? $"INITIAL-{booking.Id.ToString("N")[..6].ToUpperInvariant()}",
+                        Notes = "Materialized initial room payment before incidental posting",
+                        ProcessedByUserId = user?.Id,
+                        PaidAt = booking.PaidAt ?? booking.CreatedAt
+                    };
+                    _dbContext.FolioPayments.Add(initialRow);
+                }
+            }
 
             var charge = new FolioCharge
             {
@@ -382,6 +418,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             };
 
             _dbContext.FolioCharges.Add(charge);
+            var ordersForCalc = await _dbContext.RoomServiceOrders
+                .AsNoTracking()
+                .Where(o => o.BookingId == bookingId && o.Status != "Cancelled")
+                .ToListAsync(cancellationToken);
+            var recalc = ComputeFolioNumbers(booking, ordersForCalc);
+            if (recalc.BalanceDue > 0m)
+            {
+                booking.PaidAt = null;
+            }
             booking.UpdatedAt = DateTime.UtcNow;
             await _dbContext.SaveChangesAsync(cancellationToken);
 
@@ -393,7 +438,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 details: $"Posted ৳{finalAmount:N0} ({charge.Category}: {charge.Description}) to folio for Room #{booking.Room?.RoomNumber ?? 0} ({booking.GuestName})"
             );
 
-            return Ok(charge);
+            return Ok(new
+            {
+                id = charge.Id,
+                bookingId = charge.BookingId,
+                category = charge.Category,
+                description = charge.Description,
+                quantity = charge.Quantity,
+                unitPrice = charge.UnitPrice,
+                amount = charge.Amount,
+                chargeDate = charge.ChargeDate
+            });
         }
 
         [HttpDelete("charges/{chargeId:guid}")]
@@ -440,6 +495,45 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var normalizedType = char.ToUpperInvariant(txnType[0]) + txnType[1..].ToLowerInvariant();
             var isRefund = normalizedType == "Refund";
+
+            if (!isRefund && booking.Status is BookingStatus.Cancelled or BookingStatus.NoShow)
+            {
+                return BadRequest(new { message = $"Cannot record payments for a '{booking.Status}' reservation." });
+            }
+
+            var orders = await _dbContext.RoomServiceOrders
+                .Where(o => o.BookingId == bookingId && o.Status != "Cancelled")
+                .ToListAsync(cancellationToken);
+
+            // Materialize implicit legacy paid room credit before altering FolioPayments
+            var isLegacyWebPay = string.Equals(booking.BookingSource, "Website", StringComparison.OrdinalIgnoreCase) &&
+                                 booking.Status is BookingStatus.Confirmed or BookingStatus.CheckedIn or BookingStatus.Completed;
+            if ((booking.PaidAt.HasValue || isLegacyWebPay) && booking.FolioPayments.Count == 0)
+            {
+                var implicitRoomPaid = Math.Max(0m, (decimal)booking.TotalPrice + booking.TaxAmount - booking.DiscountAmount);
+                if (implicitRoomPaid > 0m)
+                {
+                    var initialPay = new FolioPayment
+                    {
+                        BookingId = bookingId,
+                        TransactionType = "Payment",
+                        PaymentMethod = booking.PaymentMethod ?? "SSLCommerz",
+                        Amount = implicitRoomPaid,
+                        ReferenceNumber = booking.BankTransactionId ?? booking.TransactionId ?? $"INITIAL-{booking.Id.ToString("N")[..6].ToUpperInvariant()}",
+                        Notes = "Materialized initial room payment prior to folio transaction",
+                        ProcessedByUserId = staffUser?.Id,
+                        PaidAt = booking.PaidAt ?? booking.CreatedAt
+                    };
+                    _dbContext.FolioPayments.Add(initialPay);
+                }
+            }
+
+            var preCalc = ComputeFolioNumbers(booking, orders);
+            if (isRefund && dto.Amount > preCalc.NetPaid)
+            {
+                return BadRequest(new { message = $"Refund amount (৳{dto.Amount:N0}) cannot exceed net paid balance (৳{preCalc.NetPaid:N0})." });
+            }
+
             var refNo = string.IsNullOrWhiteSpace(dto.ReferenceNumber)
                 ? (isRefund ? "REF-" : "PAY-") + Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()
                 : dto.ReferenceNumber.Trim();
@@ -457,7 +551,6 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             };
 
             _dbContext.FolioPayments.Add(payment);
-            booking.FolioPayments.Add(payment);
 
             _dbContext.FinanceTransactions.Add(new FinanceTransaction
             {
@@ -472,10 +565,6 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 RecordedByUserId = staffUser?.Id,
                 TransactionDate = DateTime.UtcNow
             });
-
-            var orders = await _dbContext.RoomServiceOrders
-                .Where(o => o.BookingId == bookingId && o.Status != "Cancelled")
-                .ToListAsync(cancellationToken);
 
             var calc = ComputeFolioNumbers(booking, orders);
             if (!isRefund && calc.BalanceDue <= 0m)
@@ -516,7 +605,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 new { type = "folio", bookingId, transactionType = normalizedType, amount = dto.Amount },
                 cancellationToken);
 
-            return Ok(new { payment, balanceDue = calc.BalanceDue, paymentStatus = calc.PaymentStatus });
+            return Ok(new
+            {
+                payment = new
+                {
+                    id = payment.Id,
+                    bookingId = payment.BookingId,
+                    transactionType = payment.TransactionType,
+                    paymentMethod = payment.PaymentMethod,
+                    amount = payment.Amount,
+                    referenceNumber = payment.ReferenceNumber,
+                    notes = payment.Notes,
+                    paidAt = payment.PaidAt
+                },
+                balanceDue = calc.BalanceDue,
+                paymentStatus = calc.PaymentStatus
+            });
         }
 
         [HttpGet("transactions")]

@@ -1,3 +1,4 @@
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Microsoft.AspNetCore.Authorization;
@@ -13,46 +14,71 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
     {
         private readonly ApplicationDbContext _dbContext = dbContext;
 
+        private static (DateTime StartBd, DateTime EndBd, DateTime StartUtc, DateTime EndUtc) ResolveBdDateRange(DateTime? from, DateTime? to, int lookbackDays = 29)
+        {
+            var bdNow = BdTimeHelper.NowBd();
+            var startBd = (from ?? bdNow.AddDays(-lookbackDays)).Date;
+            var endBd = (to ?? bdNow).Date;
+            if (endBd < startBd)
+            {
+                (startBd, endBd) = (endBd, startBd);
+            }
+
+            // Convert Asia/Dhaka (+06:00) calendar day boundaries to explicit UTC bounds for PostgreSQL timestamptz
+            var startUtc = DateTime.SpecifyKind(startBd, DateTimeKind.Utc).AddHours(-6);
+            var endUtc = DateTime.SpecifyKind(endBd.AddDays(1), DateTimeKind.Utc).AddHours(-6).AddTicks(-1);
+            return (startBd, endBd, startUtc, endUtc);
+        }
+
+        private static DateTime ToBdDate(DateTime dt) =>
+            (dt.Kind == DateTimeKind.Utc ? dt : DateTime.SpecifyKind(dt, DateTimeKind.Utc)).AddHours(6).Date;
+
         [HttpGet("revenue")]
         public async Task<IActionResult> GetRevenueReport(
             [FromQuery] DateTime? from,
             [FromQuery] DateTime? to,
             CancellationToken cancellationToken)
         {
-            var start = (from ?? DateTime.UtcNow.AddDays(-29)).Date;
-            var end = (to ?? DateTime.UtcNow).Date.AddDays(1).AddTicks(-1);
-            var startOnly = DateOnly.FromDateTime(start);
-            var endOnly = DateOnly.FromDateTime(end);
-            var dayCount = Math.Max(1, (end.Date - start.Date).Days + 1);
+            var (startBd, endBd, startUtc, endUtc) = ResolveBdDateRange(from, to);
+            var startOnly = DateOnly.FromDateTime(startBd);
+            var endOnly = DateOnly.FromDateTime(endBd);
+            var exclusiveEndOnly = endOnly.AddDays(1);
+            var dayCount = Math.Max(1, (endBd - startBd).Days + 1);
 
             var bookings = await _dbContext.Bookings
                 .AsNoTracking()
                 .Include(b => b.Room)
-                .Where(b => b.Status != BookingStatus.Cancelled && b.Status != BookingStatus.NoShow)
+                .Where(b => b.Status == BookingStatus.Confirmed ||
+                            b.Status == BookingStatus.CheckedIn ||
+                            b.Status == BookingStatus.Completed)
                 .ToListAsync(cancellationToken);
 
             var periodBookings = bookings
-                .Where(b => b.CheckInDate <= endOnly && b.CheckOutDate >= startOnly)
+                .Where(b => b.CheckInDate <= endOnly && b.CheckOutDate > startOnly)
                 .ToList();
 
-            var roomsCount = await _dbContext.Rooms.CountAsync(cancellationToken);
+            var totalRooms = await _dbContext.Rooms.CountAsync(cancellationToken);
+            var sellableRooms = await _dbContext.Rooms
+                .CountAsync(r => r.Status != Common.Constants.Statuses.Maintenance &&
+                                 r.Status != Common.Constants.Statuses.Blocked, cancellationToken);
+            var roomsCount = sellableRooms > 0 ? sellableRooms : totalRooms;
             var availableRoomNights = Math.Max(1, roomsCount * dayCount);
 
             var occupiedRoomNights = periodBookings.Sum(b =>
             {
                 var overlapStart = b.CheckInDate > startOnly ? b.CheckInDate : startOnly;
-                var overlapEnd = b.CheckOutDate < endOnly ? b.CheckOutDate : endOnly;
-                return Math.Max(1, overlapEnd.DayNumber - overlapStart.DayNumber);
+                var overlapEnd = b.CheckOutDate < exclusiveEndOnly ? b.CheckOutDate : exclusiveEndOnly;
+                return Math.Max(0, overlapEnd.DayNumber - overlapStart.DayNumber);
             });
 
             var financeTx = await _dbContext.FinanceTransactions
                 .AsNoTracking()
-                .Where(t => t.TransactionDate >= start && t.TransactionDate <= end)
+                .Where(t => t.TransactionDate >= startUtc && t.TransactionDate <= endUtc)
                 .ToListAsync(cancellationToken);
 
             var folioPayments = await _dbContext.FolioPayments
                 .AsNoTracking()
-                .Where(p => p.PaidAt >= start && p.PaidAt <= end)
+                .Where(p => p.PaidAt >= startUtc && p.PaidAt <= endUtc)
                 .ToListAsync(cancellationToken);
 
             // Realized room revenue from paid bookings without duplicate FinanceTransactions vs recorded FinanceTransactions
@@ -61,7 +87,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 .Sum(t => t.Amount);
 
             var paidBookingsNoFolio = bookings
-                .Where(b => b.PaidAt.HasValue && b.PaidAt.Value >= start && b.PaidAt.Value <= end)
+                .Where(b => b.PaidAt.HasValue && b.PaidAt.Value >= startUtc && b.PaidAt.Value <= endUtc)
                 .ToList();
 
             var legacyPaidRoomAmount = paidBookingsNoFolio
@@ -99,10 +125,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var dailySeries = Enumerable.Range(0, Math.Min(dayCount, 60))
                 .Select(offset =>
                 {
-                    var d = start.Date.AddDays(offset);
-                    var dayIncome = financeTx.Where(t => t.Type == "Income" && t.TransactionDate.Date == d).Sum(t => t.Amount)
-                        + paidBookingsNoFolio.Where(b => b.PaidAt!.Value.Date == d && !financeTx.Any(t => t.ReferenceType == "Booking" && t.ReferenceId == b.Id.ToString())).Sum(b => (decimal)b.TotalPrice);
-                    var dayExpense = financeTx.Where(t => t.Type == "Expense" && t.TransactionDate.Date == d).Sum(t => t.Amount);
+                    var d = startBd.Date.AddDays(offset);
+                    var dayIncome = financeTx.Where(t => t.Type == "Income" && ToBdDate(t.TransactionDate) == d).Sum(t => t.Amount)
+                        + paidBookingsNoFolio.Where(b => ToBdDate(b.PaidAt!.Value) == d && !financeTx.Any(t => t.ReferenceType == "Booking" && t.ReferenceId == b.Id.ToString())).Sum(b => (decimal)b.TotalPrice);
+                    var dayExpense = financeTx.Where(t => t.Type == "Expense" && ToBdDate(t.TransactionDate) == d).Sum(t => t.Amount);
 
                     return new
                     {
@@ -116,7 +142,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             return Ok(new
             {
-                range = new { from = start.ToString("yyyy-MM-dd"), to = end.ToString("yyyy-MM-dd"), days = dayCount },
+                range = new { from = startBd.ToString("yyyy-MM-dd"), to = endBd.ToString("yyyy-MM-dd"), days = dayCount },
                 kpis = new
                 {
                     totalRevenue,
@@ -145,22 +171,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             [FromQuery] DateTime? to,
             CancellationToken cancellationToken)
         {
-            var start = (from ?? DateTime.UtcNow.AddDays(-29)).Date;
-            var end = (to ?? DateTime.UtcNow).Date.AddDays(1).AddTicks(-1);
+            var (startBd, endBd, startUtc, endUtc) = ResolveBdDateRange(from, to);
 
             var bookings = await _dbContext.Bookings
                 .AsNoTracking()
-                .Where(b => b.CreatedAt >= start && b.CreatedAt <= end)
+                .Where(b => b.CreatedAt >= startUtc && b.CreatedAt <= endUtc)
                 .ToListAsync(cancellationToken);
 
             var housekeeping = await _dbContext.HousekeepingTasks
                 .AsNoTracking()
-                .Where(t => t.CreatedAt >= start && t.CreatedAt <= end)
+                .Where(t => t.CreatedAt >= startUtc && t.CreatedAt <= endUtc)
                 .ToListAsync(cancellationToken);
 
             var maintenance = await _dbContext.MaintenanceWorkOrders
                 .AsNoTracking()
-                .Where(w => w.ReportedAt >= start && w.ReportedAt <= end)
+                .Where(w => w.ReportedAt >= startUtc && w.ReportedAt <= endUtc)
                 .ToListAsync(cancellationToken);
 
             var inventory = await _dbContext.InventoryItems
@@ -169,17 +194,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             var fundRequests = await _dbContext.FundRequests
                 .AsNoTracking()
-                .Where(f => f.CreatedAt >= start && f.CreatedAt <= end)
+                .Where(f => f.CreatedAt >= startUtc && f.CreatedAt <= endUtc)
                 .ToListAsync(cancellationToken);
 
             var payroll = await _dbContext.SalaryPayments
                 .AsNoTracking()
-                .Where(p => p.PaidAt >= start && p.PaidAt <= end)
+                .Where(p => p.PaidAt >= startUtc && p.PaidAt <= endUtc)
                 .ToListAsync(cancellationToken);
 
             return Ok(new
             {
-                range = new { from = start.ToString("yyyy-MM-dd"), to = end.ToString("yyyy-MM-dd") },
+                range = new { from = startBd.ToString("yyyy-MM-dd"), to = endBd.ToString("yyyy-MM-dd") },
                 reservations = new
                 {
                     total = bookings.Count,

@@ -39,8 +39,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             if (caller.IsAdmin || caller.IsHotelServiceManager) return (true, caller);
             if (caller.IsStaff &&
                 (caller.CanAccessDepartmentScope("Maintenance") ||
-                 caller.CanAccessDepartmentScope("Engineering") ||
-                 caller.CanAccessDepartmentScope("HotelService")))
+                 caller.CanAccessDepartmentScope("Engineering")))
             {
                 return (true, caller);
             }
@@ -388,6 +387,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager},{Roles.Staff}")]
         public async Task<IActionResult> GetWorkOrderById(Guid id, CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureMaintenanceAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var order = await _context.MaintenanceWorkOrders
                 .Include(w => w.Room)
                 .AsNoTracking()
@@ -621,16 +623,32 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
             if (!string.IsNullOrWhiteSpace(dto.ResolutionNotes))
             {
-                order.Description = string.IsNullOrWhiteSpace(order.Description)
+                var updatedDesc = string.IsNullOrWhiteSpace(order.Description)
                     ? $"[Resolved] {dto.ResolutionNotes.Trim()}"
                     : $"{order.Description}\n[Resolved] {dto.ResolutionNotes.Trim()}";
+                order.Description = updatedDesc.Length > 500 ? updatedDesc[..500] : updatedDesc;
             }
 
-            var nextStatus = !string.IsNullOrWhiteSpace(dto.NextRoomStatus)
-                ? dto.NextRoomStatus.Trim()
-                : Statuses.Cleaning; // standard practice: room is cleaned after repair
+            string[] allowedPostRepair = [Statuses.Cleaning, Statuses.Available, Statuses.Blocked];
+            var nextStatus = Statuses.Cleaning;
+            if (!string.IsNullOrWhiteSpace(dto.NextRoomStatus))
+            {
+                var matched = allowedPostRepair.FirstOrDefault(s =>
+                    string.Equals(s, dto.NextRoomStatus.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (matched is null)
+                {
+                    return BadRequest(new { message = "NextRoomStatus must be Cleaning, Available, or Blocked." });
+                }
+                nextStatus = matched;
+            }
 
-            if (order.Room != null)
+            var hasOtherOpenCritical = order.RoomId.HasValue && await _context.MaintenanceWorkOrders
+                .AnyAsync(w => w.Id != order.Id && w.RoomId == order.RoomId &&
+                               w.Status != "Resolved" &&
+                               (w.Severity == "Critical" || w.Severity == "High"),
+                          cancellationToken);
+
+            if (order.Room != null && order.Room.Status != Statuses.Occupied && !hasOtherOpenCritical)
             {
                 order.Room.Status = nextStatus;
                 order.Room.UpdatedAt = DateTime.UtcNow;
@@ -724,7 +742,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         // 9. DELETE WORK ORDER
         // =========================================================================
         [HttpDelete("work-orders/{id:guid}")]
-        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin}")]
+        [Authorize(Roles = $"{Roles.SuperAdmin},{Roles.Admin},{Roles.HotelServiceManager}")]
         public async Task<IActionResult> DeleteWorkOrder(Guid id, CancellationToken cancellationToken)
         {
             var order = await _context.MaintenanceWorkOrders.FirstOrDefaultAsync(w => w.Id == id, cancellationToken);
@@ -735,6 +753,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             _context.MaintenanceWorkOrders.Remove(order);
             await _context.SaveChangesAsync(cancellationToken);
+
+            await _auditService.LogAsync(
+                action: "DeleteMaintenanceWorkOrder",
+                category: "Maintenance",
+                entityName: "MaintenanceWorkOrder",
+                entityId: id.ToString(),
+                details: $"Deleted maintenance work order '{order.Title}' ({order.Location})");
 
             return Ok(new { message = "Work order deleted." });
         }

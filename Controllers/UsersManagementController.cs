@@ -209,17 +209,23 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 });
             }
 
+            var clampedLimit = Math.Clamp(limit, 1, 200);
             var totalCount = filteredUsers.Count;
+            var activeCount = filteredUsers.Count(u => u.IsActive);
+            var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)clampedLimit));
+            var safePage = Math.Clamp(page, 1, totalPages);
             var pagedItems = filteredUsers
-                .Skip(Math.Max(0, (page - 1) * limit))
-                .Take(Math.Clamp(limit, 1, 200))
+                .Skip((safePage - 1) * clampedLimit)
+                .Take(clampedLimit)
                 .ToList();
 
             return Ok(new
             {
                 total = totalCount,
-                page,
-                limit,
+                activeCount,
+                page = safePage,
+                limit = clampedLimit,
+                totalPages,
                 items = pagedItems
             });
         }
@@ -650,6 +656,20 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 await _userManager.AddToRolesAsync(user, validRoles);
             }
 
+            if (!validRoles.Any(r => Roles.PmsRoles.Contains(r, StringComparer.OrdinalIgnoreCase)))
+            {
+                var linkedStaff = await _dbContext.StaffMembers.Where(s => s.UserId == id).ToListAsync();
+                if (linkedStaff.Count > 0)
+                {
+                    foreach (var s in linkedStaff)
+                    {
+                        s.UserId = null;
+                        s.UpdatedAt = DateTime.UtcNow;
+                    }
+                    await _dbContext.SaveChangesAsync();
+                }
+            }
+
             await _auditService.LogAsync(
                 action: "AssignRoles",
                 category: "Roles",
@@ -887,6 +907,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 {
                     return BadRequest(new { message = "Cannot delete the sole SuperAdmin account." });
                 }
+            }
+
+            var hasActiveBookings = await _dbContext.Bookings.AnyAsync(
+                b => b.UserId == id && (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn));
+            if (hasActiveBookings)
+            {
+                return BadRequest(new { message = "Cannot delete a user with active Confirmed or CheckedIn bookings." });
             }
 
             // Unlink any staff record

@@ -101,9 +101,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
                 if (offer is not null && (!offer.ValidUntil.HasValue || offer.ValidUntil.Value >= DateTime.UtcNow))
                 {
-                    bool applies = (offer.RoomId.HasValue && offer.RoomId.Value == room.Id) ||
-                                   (!string.IsNullOrWhiteSpace(offer.Category) &&
-                                    string.Equals(offer.Category, room.Category, StringComparison.OrdinalIgnoreCase));
+                    bool applies = offer.RoomId.HasValue
+                        ? offer.RoomId.Value == room.Id
+                        : (string.IsNullOrWhiteSpace(offer.Category) ||
+                           string.Equals(offer.Category, room.Category, StringComparison.OrdinalIgnoreCase));
                     if (applies)
                     {
                         offerPct = offer.DiscountPercentage ?? 0;

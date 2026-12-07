@@ -556,9 +556,15 @@ public class FoodController(
             .Where(f => foodIds.Contains(f.Id))
             .ToDictionaryAsync(f => f.Id, cancellationToken);
 
-        if (foods.Count == 0)
+        if (foods.Count != foodIds.Count)
         {
-            return BadRequest(new { message = "Selected food items were not found." });
+            return BadRequest(new { message = "One or more selected food items were not found." });
+        }
+
+        var unavailableItem = foods.Values.FirstOrDefault(f => !f.IsAvailable);
+        if (unavailableItem is not null)
+        {
+            return BadRequest(new { message = $"'{unavailableItem.Name}' is currently unavailable." });
         }
 
         decimal total = 0m;
@@ -1104,8 +1110,9 @@ public class FoodController(
 
         var activeBooking = await _context.Bookings
             .Include(b => b.Room)
-            .Where(b => b.UserId == user.Id && b.Status != BookingStatus.Cancelled)
-            .OrderByDescending(b => b.CheckInDate)
+            .Where(b => b.UserId == user.Id && b.Status != BookingStatus.Cancelled && b.Status != BookingStatus.NoShow)
+            .OrderByDescending(b => b.Status == BookingStatus.CheckedIn)
+            .ThenByDescending(b => b.CheckInDate)
             .FirstOrDefaultAsync(cancellationToken);
 
         if (activeBooking is null)
@@ -1190,12 +1197,30 @@ public class FoodController(
             return NotFound(new { message = "Order not found." });
         }
 
+        if (order.Booking != null &&
+            order.Booking.UserId != user.Id &&
+            !User.IsInRole(Roles.SuperAdmin) &&
+            !User.IsInRole(Roles.Admin) &&
+            !User.IsInRole(Roles.FrontDeskManager))
+        {
+            return Forbid();
+        }
+        if (order.Booking is null && !User.IsInRole(Roles.SuperAdmin) && !User.IsInRole(Roles.Admin))
+        {
+            return Forbid();
+        }
+
+        if (string.Equals(order.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            return BadRequest(new { message = "Cancelled orders cannot be paid." });
+        }
+
         if (order.PaymentStatus == "Paid")
         {
             return BadRequest(new { message = "This order has already been paid." });
         }
 
-        var tranId = $"ORDER_{order.Id}";
+        var tranId = $"ORDER_{order.Id}_{Guid.NewGuid().ToString("N")[..6]}";
         var hotelSettings = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
 
         var sslResponse = await _sslCommerzService.InitiateCustomPaymentAsync(

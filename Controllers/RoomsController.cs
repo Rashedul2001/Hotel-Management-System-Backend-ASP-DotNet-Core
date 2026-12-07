@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Room;
 using Hotel_Management_System_Backend_dotNet.Entities;
@@ -112,7 +113,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			[FromQuery] RoomQueryParameters parameters,
 			CancellationToken cancellationToken = default)
 		{
-			var isAdmin = (User.Identity?.IsAuthenticated == true && (User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin))) || parameters.IncludeAll == true;
+			var isPmsCaller = User.Identity?.IsAuthenticated == true &&
+			                  Roles.PmsRoles.Any(r => User.IsInRole(r));
+			var isAdmin = (User.Identity?.IsAuthenticated == true && (User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin))) ||
+			              (isPmsCaller && parameters.IncludeAll == true);
 
 			var query = _context.Rooms
 				.AsNoTracking()
@@ -161,8 +165,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return BadRequest(new { message = "Invalid Check-out date format. Expected dd/MM/yyyy." });
 			}
 
-			// Date validation & filtering
-			var today = DateOnly.FromDateTime(DateTime.UtcNow);
+			// Date validation & filtering (Bangladesh Time BST)
+			var today = DateOnly.FromDateTime(BdTimeHelper.NowBd());
 			if (parameters.ParsedCheckInDate.HasValue)
 			{
 				if (parameters.ParsedCheckInDate.Value < today)
@@ -201,6 +205,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						checkOut > booking.CheckInDate &&
 						(
 							booking.Status == BookingStatus.Confirmed ||
+							booking.Status == BookingStatus.CheckedIn ||
 							(
 								booking.Status == BookingStatus.PendingPayment &&
 								booking.PaymentExpiresAt > now
@@ -585,6 +590,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return BadRequest(new { message = "Price must be a positive whole number in BDT." });
 			}
 
+			var canonicalStatus = Statuses.AllStatuses.FirstOrDefault(s =>
+				string.Equals(s, dto.Status?.Trim(), StringComparison.OrdinalIgnoreCase));
+			if (canonicalStatus is null)
+			{
+				return BadRequest(new { message = $"Invalid room status '{dto.Status}'. Allowed: {string.Join(", ", Statuses.AllStatuses)}." });
+			}
+
 			if (await _context.Rooms.AnyAsync(r => r.RoomNumber == dto.RoomNumber, cancellationToken))
 			{
 				return Conflict(new { message = "Room number already exists." });
@@ -645,7 +657,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					Name = dto.Name.Trim(),
 					Category = dto.Category.Trim(),
 					Floor = dto.Floor,
-					Status = dto.Status.Trim(),
+					Status = canonicalStatus,
 					IsFeatured = dto.IsFeatured,
 					Price = dto.Price,
 					Capacity = dto.Capacity,
@@ -681,6 +693,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						Category = r.Category,
 						Floor = r.Floor,
 						Status = r.Status,
+						IsFeatured = r.IsFeatured,
 						Price = (int)r.Price,
 						Capacity = r.Capacity,
 						BedCount = r.BedCount,
@@ -772,9 +785,23 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return BadRequest(new { message = "Price must be a positive whole number in BDT." });
 			}
 
+			var canonicalStatus = Statuses.AllStatuses.FirstOrDefault(s =>
+				string.Equals(s, dto.Status?.Trim(), StringComparison.OrdinalIgnoreCase));
+			if (canonicalStatus is null)
+			{
+				return BadRequest(new { message = $"Invalid room status '{dto.Status}'. Allowed: {string.Join(", ", Statuses.AllStatuses)}." });
+			}
+
 			if (await _context.Rooms.AnyAsync(r => r.Id != id && r.RoomNumber == dto.RoomNumber, cancellationToken))
 			{
 				return Conflict(new { message = "Room number already exists." });
+			}
+
+			var canonicalUpdateStatus = Statuses.AllStatuses.FirstOrDefault(s =>
+				string.Equals(s, dto.Status?.Trim(), StringComparison.OrdinalIgnoreCase));
+			if (canonicalUpdateStatus is null)
+			{
+				return BadRequest(new { message = $"Invalid room status '{dto.Status}'. Allowed: {string.Join(", ", Statuses.AllStatuses)}." });
 			}
 
 			var amenityIds = dto.AmenityIds.Distinct().ToList();
@@ -844,14 +871,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				var imagesToRemove = room.Images
 					.Where(image => !retainedImageIds.Contains(image.Id))
 					.ToList();
+				var removedPublicIds = imagesToRemove
+					.Where(img => !string.IsNullOrWhiteSpace(img.PublicId))
+					.Select(img => img.PublicId!)
+					.ToList();
 
 				foreach (var image in imagesToRemove)
 				{
-					if (!string.IsNullOrWhiteSpace(image.PublicId))
-					{
-						await _cloudinaryService.DeleteImageAsync(image.PublicId, cancellationToken);
-					}
-
 					_context.RoomImages.Remove(image);
 				}
 
@@ -868,7 +894,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				room.Name = dto.Name.Trim();
 				room.Category = dto.Category.Trim();
 				room.Floor = dto.Floor;
-				room.Status = dto.Status.Trim();
+				room.Status = canonicalUpdateStatus;
 				room.IsFeatured = dto.IsFeatured;
 				room.Price = dto.Price;
 				room.Capacity = dto.Capacity;
@@ -886,6 +912,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
 				await _context.SaveChangesAsync(cancellationToken);
 
+				// Delete replaced Cloudinary assets only AFTER DB save succeeds
+				foreach (var pid in removedPublicIds)
+				{
+					try
+					{
+						await _cloudinaryService.DeleteImageAsync(pid, cancellationToken);
+					}
+					catch { }
+				}
+
 				var response = await _context.Rooms
 					.AsNoTracking()
 					.Include(r => r.Images)
@@ -899,6 +935,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						Category = r.Category,
 						Floor = r.Floor,
 						Status = r.Status,
+						IsFeatured = r.IsFeatured,
 						Price = (int)r.Price,
 						Capacity = r.Capacity,
 						BedCount = r.BedCount,
@@ -1204,18 +1241,22 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return Conflict(new { message = "Room cannot be deleted because it has booking history." });
 			}
 
-			foreach (var image in room.Images)
-			{
-				if (string.IsNullOrWhiteSpace(image.PublicId))
-				{
-					continue;
-				}
-
-				await _cloudinaryService.DeleteImageAsync(image.PublicId, cancellationToken);
-			}
+			var publicIdsToDelete = room.Images
+				.Where(i => !string.IsNullOrWhiteSpace(i.PublicId))
+				.Select(i => i.PublicId!)
+				.ToList();
 
 			_context.Rooms.Remove(room);
 			await _context.SaveChangesAsync(cancellationToken);
+
+			foreach (var publicId in publicIdsToDelete)
+			{
+				try
+				{
+					await _cloudinaryService.DeleteImageAsync(publicId, cancellationToken);
+				}
+				catch { }
+			}
 
 			await _auditService.LogAsync(
 				action: "DeleteRoom",

@@ -1,3 +1,4 @@
+using System.Globalization;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
@@ -38,9 +39,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         {
             var confNumber = $"VEL-{booking.Id.ToString()[..8].ToUpperInvariant()}";
             var nights = Math.Max(1, booking.CheckOutDate.DayNumber - booking.CheckInDate.DayNumber);
-            var (emailAllowed, _) = await _notificationDispatcher.GetChannelPermissionsAsync(
-                booking.UserId,
-                NotificationCategory.BookingUpdates);
+            var emailAllowed = true;
+            if (!string.IsNullOrWhiteSpace(booking.UserId))
+            {
+                (emailAllowed, _) = await _notificationDispatcher.GetChannelPermissionsAsync(
+                    booking.UserId,
+                    NotificationCategory.BookingUpdates);
+            }
 
             if (emailAllowed && !string.IsNullOrWhiteSpace(booking.GuestEmail))
             {
@@ -87,12 +92,48 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             }
         }
 
+        private static bool IsValidationMatch(SSLCommerzValidationResponse validation, decimal expectedAmount, string? expectedTranId = null)
+        {
+            var statusOk = string.Equals(validation.Status, "VALID", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(validation.Status, "VALIDATED", StringComparison.OrdinalIgnoreCase);
+            if (!statusOk) return false;
+
+            if (!string.IsNullOrWhiteSpace(expectedTranId) &&
+                !string.IsNullOrWhiteSpace(validation.TranId) &&
+                !string.Equals(validation.TranId.Trim(), expectedTranId.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(validation.Currency) &&
+                !string.Equals(validation.Currency.Trim(), "BDT", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (expectedAmount > 0m &&
+                !string.IsNullOrWhiteSpace(validation.Amount) &&
+                decimal.TryParse(validation.Amount, NumberStyles.Any, CultureInfo.InvariantCulture, out var validatedAmount))
+            {
+                if (Math.Abs(validatedAmount - expectedAmount) > 1.0m)
+                    return false;
+            }
+
+            return true;
+        }
+
         private async Task RecordBookingFinancePaymentAsync(Booking booking, string paymentMethod, string referenceId)
         {
-            var alreadyLogged = await _dbContext.FinanceTransactions
-                .AnyAsync(ft => ft.ReferenceType == "Booking" && ft.ReferenceId == referenceId && ft.Type == "Income");
+            var bookingIdStr = booking.Id.ToString();
+            var alreadyLoggedPayment = await _dbContext.FolioPayments
+                .AnyAsync(fp => fp.BookingId == booking.Id && fp.ReferenceNumber == referenceId && fp.TransactionType != "Refund");
+            var alreadyLoggedFinance = await _dbContext.FinanceTransactions
+                .AnyAsync(ft => ft.ReferenceType == "Booking" &&
+                                (ft.ReferenceId == bookingIdStr || ft.ReferenceId == referenceId) &&
+                                ft.Type == "Income" &&
+                                ft.Category == "RoomBooking");
 
-            if (!alreadyLogged)
+            if (!alreadyLoggedPayment)
             {
                 _dbContext.FolioPayments.Add(new FolioPayment
                 {
@@ -105,22 +146,28 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     PaidAt = DateTime.UtcNow,
                     CreatedAt = DateTime.UtcNow
                 });
+            }
 
+            if (!alreadyLoggedFinance)
+            {
                 _dbContext.FinanceTransactions.Add(new FinanceTransaction
                 {
                     Type = "Income",
                     Category = "RoomBooking",
                     Title = $"Room Booking VEL-{booking.Id.ToString()[..8].ToUpperInvariant()} — {booking.GuestName}",
-                    Description = $"Online payment for Room #{booking.Room?.RoomNumber ?? 0} ({booking.CheckInDate:MMM d} – {booking.CheckOutDate:MMM d})",
+                    Description = $"Online payment for Room #{booking.Room?.RoomNumber ?? 0} ({booking.CheckInDate:MMM d} – {booking.CheckOutDate:MMM d}) Ref: {referenceId}",
                     Amount = booking.TotalPrice,
                     PaymentMethod = paymentMethod,
                     ReferenceType = "Booking",
-                    ReferenceId = referenceId,
+                    ReferenceId = bookingIdStr,
                     RecordedByUserId = booking.UserId,
                     TransactionDate = DateTime.UtcNow,
                     CreatedAt = DateTime.UtcNow
                 });
+            }
 
+            if (!alreadyLoggedPayment || !alreadyLoggedFinance)
+            {
                 await _dbContext.SaveChangesAsync();
             }
         }
@@ -159,12 +206,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 if (tranId.StartsWith("ORDER_", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2 && Guid.TryParse(parts[1], out var singleOrderId))
                 {
                     var order = await _dbContext.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == singleOrderId);
-                    if (order != null)
+                    if (order != null && IsValidationMatch(validationRes, order.TotalAmount, tranId))
                     {
                         var wasPaid = string.Equals(order.PaymentStatus, "Paid", StringComparison.OrdinalIgnoreCase);
                         order.PaymentStatus = "Paid";
                         order.PaymentMethod = paymentMethodStr;
-                        if (!wasPaid)
+                        if (!wasPaid && !await _dbContext.FinanceTransactions.AnyAsync(t => t.ReferenceType == "RoomServiceOrder" && t.ReferenceId == order.Id.ToString()))
                         {
                             _dbContext.FinanceTransactions.Add(new FinanceTransaction
                             {
@@ -209,36 +256,42 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     }
 
                     var unpaidOrders = await unpaidQuery.ToListAsync();
-
-                    foreach (var o in unpaidOrders)
+                    var expectedSpend = unpaidOrders.Sum(o => o.TotalAmount);
+                    if (unpaidOrders.Count > 0 && IsValidationMatch(validationRes, expectedSpend, tranId))
                     {
-                        o.PaymentStatus = "Paid";
-                        o.PaymentMethod = paymentMethodStr;
-                        _dbContext.FinanceTransactions.Add(new FinanceTransaction
+                        foreach (var o in unpaidOrders)
                         {
-                            Type = "Income",
-                            Category = "RoomService",
-                            Title = $"Dining Order #{o.OrderNumber}",
-                            Description = $"SSLCommerz payment for {o.OrderCategory} ({o.Destination})",
-                            Amount = o.TotalAmount,
-                            PaymentMethod = paymentMethodStr,
-                            ReferenceType = "RoomServiceOrder",
-                            ReferenceId = o.Id.ToString(),
-                            TransactionDate = DateTime.UtcNow,
-                            CreatedAt = DateTime.UtcNow
-                        });
+                            o.PaymentStatus = "Paid";
+                            o.PaymentMethod = paymentMethodStr;
+                            if (!await _dbContext.FinanceTransactions.AnyAsync(t => t.ReferenceType == "RoomServiceOrder" && t.ReferenceId == o.Id.ToString()))
+                            {
+                                _dbContext.FinanceTransactions.Add(new FinanceTransaction
+                                {
+                                    Type = "Income",
+                                    Category = "RoomService",
+                                    Title = $"Dining Order #{o.OrderNumber}",
+                                    Description = $"SSLCommerz payment for {o.OrderCategory} ({o.Destination})",
+                                    Amount = o.TotalAmount,
+                                    PaymentMethod = paymentMethodStr,
+                                    ReferenceType = "RoomServiceOrder",
+                                    ReferenceId = o.Id.ToString(),
+                                    TransactionDate = DateTime.UtcNow,
+                                    CreatedAt = DateTime.UtcNow
+                                });
+                            }
+                        }
+
+                        await _dbContext.SaveChangesAsync();
+
+                        await _auditService.LogAsync(
+                            action: "SpendingsPaymentSuccess",
+                            category: "RoomService",
+                            entityName: "RoomServiceOrders",
+                            entityId: targetBookingId.ToString(),
+                            details: $"Guest settled {unpaidOrders.Count} incidental/food orders via SSLCommerz (ValId: {valId})",
+                            newValues: new { Count = unpaidOrders.Count, Total = expectedSpend, valId }
+                        );
                     }
-
-                    await _dbContext.SaveChangesAsync();
-
-                    await _auditService.LogAsync(
-                        action: "SpendingsPaymentSuccess",
-                        category: "RoomService",
-                        entityName: "RoomServiceOrders",
-                        entityId: targetBookingId.ToString(),
-                        details: $"Guest settled {unpaidOrders.Count} incidental/food orders via SSLCommerz (ValId: {valId})",
-                        newValues: new { Count = unpaidOrders.Count, Total = unpaidOrders.Sum(o => o.TotalAmount), valId }
-                    );
 
                     return Redirect($"{GetFrontendBaseUrl()}/profile?payment=spendings_success");
                 }
@@ -262,6 +315,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Redirect($"{GetFrontendBaseUrl()}/rooms?error=booking_not_found");
             }
 
+            if (booking.Status == BookingStatus.Cancelled || booking.Status == BookingStatus.NoShow)
+            {
+                return Redirect($"{GetFrontendBaseUrl()}/bookings/{booking.Id}?error=booking_cancelled");
+            }
+
             // Check if 15-minute payment window has expired
             var now = DateTime.UtcNow;
             if (booking.PaymentExpiresAt.HasValue && booking.PaymentExpiresAt.Value < now && booking.Status == BookingStatus.PendingPayment)
@@ -275,15 +333,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Redirect($"{GetFrontendBaseUrl()}/checkout?room={booking.RoomId}&error=payment_expired");
             }
 
-            // Validate with SSLCommerz validation API
+            // Validate with SSLCommerz validation API (status, tran_id, amount, currency)
             var validation = await _sslCommerzService.ValidatePaymentAsync(valId);
 
-            var isValid = string.Equals(validation.Status, "VALID", StringComparison.OrdinalIgnoreCase) ||
-                          string.Equals(validation.Status, "VALIDATED", StringComparison.OrdinalIgnoreCase);
-
-            if (!isValid)
+            if (!IsValidationMatch(validation, booking.TotalPrice, booking.Id.ToString()))
             {
-                _logger.LogWarning("SSLCommerz validation failed for val_id: {ValId}, status: {Status}", valId, validation.Status);
+                _logger.LogWarning("SSLCommerz validation failed for val_id: {ValId}, status: {Status}, amount: {Amount}", valId, validation.Status, validation.Amount);
                 return Redirect($"{GetFrontendBaseUrl()}/checkout?room={booking.RoomId}&error=payment_validation_failed");
             }
 
@@ -427,16 +482,93 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             _logger.LogInformation("SSLCommerz IPN received for tran_id: {TranId}, status: {Status}", tranId, status);
 
+            if (tranId.StartsWith("ORDER_", StringComparison.OrdinalIgnoreCase) || tranId.StartsWith("SPEND_", StringComparison.OrdinalIgnoreCase))
+            {
+                var validationRes = await _sslCommerzService.ValidatePaymentAsync(valId);
+                var parts = tranId.Split('_');
+                if (tranId.StartsWith("ORDER_", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2 && Guid.TryParse(parts[1], out var singleOrderId))
+                {
+                    var order = await _dbContext.RoomServiceOrders.FirstOrDefaultAsync(o => o.Id == singleOrderId);
+                    if (order != null && IsValidationMatch(validationRes, order.TotalAmount, tranId))
+                    {
+                        order.PaymentStatus = "Paid";
+                        order.PaymentMethod = "SSLCommerz";
+                        if (!await _dbContext.FinanceTransactions.AnyAsync(t => t.ReferenceType == "RoomServiceOrder" && t.ReferenceId == order.Id.ToString()))
+                        {
+                            _dbContext.FinanceTransactions.Add(new FinanceTransaction
+                            {
+                                Type = "Income",
+                                Category = "RoomService",
+                                Title = $"Dining Order #{order.OrderNumber}",
+                                Description = $"SSLCommerz IPN settlement ({order.OrderCategory})",
+                                Amount = order.TotalAmount,
+                                PaymentMethod = "SSLCommerz",
+                                ReferenceType = "RoomServiceOrder",
+                                ReferenceId = order.Id.ToString(),
+                                TransactionDate = DateTime.UtcNow,
+                                CreatedAt = DateTime.UtcNow
+                            });
+                        }
+                        await _dbContext.SaveChangesAsync();
+                    }
+                }
+                else if (tranId.StartsWith("SPEND_", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2 && Guid.TryParse(parts[1], out var spendBookingId))
+                {
+                    var unpaidQuery = _dbContext.RoomServiceOrders
+                        .Where(o => o.BookingId == spendBookingId && o.PaymentStatus != "Paid" && o.Status != "Cancelled");
+                    if (parts.Length >= 3)
+                    {
+                        var catCode = parts[2];
+                        if (!string.Equals(catCode, "ALL", StringComparison.OrdinalIgnoreCase) && !Guid.TryParse(catCode, out _))
+                        {
+                            unpaidQuery = unpaidQuery.Where(o => o.OrderCategory.Replace(" ", "").ToLower() == catCode.ToLower() || o.OrderCategory.ToLower() == catCode.ToLower());
+                        }
+                    }
+                    var unpaidOrders = await unpaidQuery.ToListAsync();
+                    if (unpaidOrders.Count > 0 && IsValidationMatch(validationRes, unpaidOrders.Sum(o => o.TotalAmount), tranId))
+                    {
+                        foreach (var o in unpaidOrders)
+                        {
+                            o.PaymentStatus = "Paid";
+                            o.PaymentMethod = "SSLCommerz";
+                            if (!await _dbContext.FinanceTransactions.AnyAsync(t => t.ReferenceType == "RoomServiceOrder" && t.ReferenceId == o.Id.ToString()))
+                            {
+                                _dbContext.FinanceTransactions.Add(new FinanceTransaction
+                                {
+                                    Type = "Income",
+                                    Category = "RoomService",
+                                    Title = $"Dining Order #{o.OrderNumber}",
+                                    Description = $"SSLCommerz IPN settlement ({o.OrderCategory})",
+                                    Amount = o.TotalAmount,
+                                    PaymentMethod = "SSLCommerz",
+                                    ReferenceType = "RoomServiceOrder",
+                                    ReferenceId = o.Id.ToString(),
+                                    TransactionDate = DateTime.UtcNow,
+                                    CreatedAt = DateTime.UtcNow
+                                });
+                            }
+                        }
+                        await _dbContext.SaveChangesAsync();
+                    }
+                }
+                return Ok(new { message = "IPN received." });
+            }
+
             if (Guid.TryParse(tranId, out var bookingId))
             {
                 var booking = await _dbContext.Bookings
                     .Include(b => b.Room)
                     .FirstOrDefaultAsync(b => b.Id == bookingId);
-                if (booking is not null && (!booking.PaidAt.HasValue || booking.Status == BookingStatus.PendingPayment))
+                var now = DateTime.UtcNow;
+                var isExpiredPending = booking?.PaymentExpiresAt.HasValue == true && booking.PaymentExpiresAt.Value < now && booking.Status == BookingStatus.PendingPayment;
+                if (booking is not null &&
+                    booking.Status != BookingStatus.Cancelled &&
+                    booking.Status != BookingStatus.NoShow &&
+                    !isExpiredPending &&
+                    (!booking.PaidAt.HasValue || booking.Status == BookingStatus.PendingPayment))
                 {
                     var validation = await _sslCommerzService.ValidatePaymentAsync(valId);
-                    if (string.Equals(validation.Status, "VALID", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(validation.Status, "VALIDATED", StringComparison.OrdinalIgnoreCase))
+                    if (IsValidationMatch(validation, booking.TotalPrice, booking.Id.ToString()))
                     {
                         var wasPending = booking.Status == BookingStatus.PendingPayment;
                         var wasUnpaid = !booking.PaidAt.HasValue;

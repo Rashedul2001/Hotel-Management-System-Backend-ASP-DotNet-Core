@@ -148,6 +148,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         {
             var user = await _userManager.FindByIdAsync(userId);
             if (user is null) return NotFound(new { message = "Guest account not found." });
+            if (!await _userManager.IsInRoleAsync(user, Roles.Guest))
+            {
+                return BadRequest(new { message = "Target account is not a guest account." });
+            }
 
             var profile = await _dbContext.UserProfiles
                 .AsNoTracking()
@@ -214,6 +218,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPut("{userId}/loyalty")]
         public async Task<IActionResult> UpdateLoyalty(string userId, [FromBody] UpdateLoyaltyDto dto, CancellationToken cancellationToken)
         {
+            var targetUser = await _userManager.FindByIdAsync(userId);
+            if (targetUser is null) return NotFound(new { message = "Guest account not found." });
+            if (!await _userManager.IsInRoleAsync(targetUser, Roles.Guest))
+            {
+                return BadRequest(new { message = "Loyalty profiles can only be modified for guest accounts." });
+            }
+
             var actorId = _userManager.GetUserId(User) ?? string.Empty;
             var actorIsAdmin = User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Admin);
 
@@ -244,12 +255,28 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     isVip = _loyaltyService.IsVipStatus(profile.LoyaltyTier, profile.IsVipOverride),
                     profile.IsVipOverride,
                     profile.VipNotes,
-                    transaction
+                    transaction = transaction is null
+                        ? null
+                        : new
+                        {
+                            id = transaction.Id,
+                            userId = transaction.UserId,
+                            bookingId = transaction.BookingId,
+                            transactionType = transaction.TransactionType,
+                            pointsDelta = transaction.PointsDelta,
+                            balanceAfter = transaction.BalanceAfter,
+                            description = transaction.Description,
+                            createdAt = transaction.CreatedAt
+                        }
                 });
             }
             catch (KeyNotFoundException ex)
             {
                 return NotFound(new { message = ex.Message });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
             }
             catch (UnauthorizedAccessException ex)
             {
@@ -260,6 +287,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPost("{userId}/loyalty/adjust")]
         public async Task<IActionResult> AdjustLoyalty(string userId, [FromBody] AdjustGuestLoyaltyRequestDto dto, CancellationToken cancellationToken)
         {
+            var targetUser = await _userManager.FindByIdAsync(userId);
+            if (targetUser is null) return NotFound(new { message = "Guest account not found." });
+            if (!await _userManager.IsInRoleAsync(targetUser, Roles.Guest))
+            {
+                return BadRequest(new { message = "Loyalty adjustments are only permitted for guest accounts." });
+            }
+
             var actorId = _userManager.GetUserId(User) ?? string.Empty;
             var actorIsAdmin = User.IsInRole(Roles.SuperAdmin) || User.IsInRole(Roles.Admin);
 
@@ -282,12 +316,28 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     isVip = _loyaltyService.IsVipStatus(profile.LoyaltyTier, profile.IsVipOverride),
                     profile.IsVipOverride,
                     profile.VipNotes,
-                    transaction
+                    transaction = transaction is null
+                        ? null
+                        : new
+                        {
+                            id = transaction.Id,
+                            userId = transaction.UserId,
+                            bookingId = transaction.BookingId,
+                            transactionType = transaction.TransactionType,
+                            pointsDelta = transaction.PointsDelta,
+                            balanceAfter = transaction.BalanceAfter,
+                            description = transaction.Description,
+                            createdAt = transaction.CreatedAt
+                        }
                 });
             }
             catch (KeyNotFoundException ex)
             {
                 return NotFound(new { message = ex.Message });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
             }
             catch (UnauthorizedAccessException ex)
             {
@@ -300,6 +350,10 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         {
             var user = await _userManager.FindByIdAsync(userId);
             if (user is null) return NotFound(new { message = "Guest account not found." });
+            if (!await _userManager.IsInRoleAsync(user, Roles.Guest))
+            {
+                return BadRequest(new { message = "Guest preferences can only be modified for guest accounts." });
+            }
 
             var profile = await _dbContext.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId, cancellationToken);
             if (profile is null)
@@ -325,7 +379,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 details: $"Updated stay preferences & notes for {user.FullName}"
             );
 
-            return Ok(profile);
+            return Ok(new
+            {
+                profile.Id,
+                profile.UserId,
+                profile.PreferredRoomType,
+                profile.PreferredBedType,
+                profile.PreferredFloor,
+                profile.SmokingPreference,
+                profile.AccessibilityNeeds,
+                profile.About
+            });
         }
 
         [HttpGet("feedback")]

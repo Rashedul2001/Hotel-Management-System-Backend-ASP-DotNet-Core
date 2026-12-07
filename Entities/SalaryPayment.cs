@@ -8,9 +8,8 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         [Key]
         public Guid Id { get; set; } = Guid.NewGuid();
 
-        [Required]
         [MaxLength(100)]
-        public string StaffMemberId { get; set; } = string.Empty;
+        public string? StaffMemberId { get; set; }
         public StaffMember? StaffMember { get; set; }
 
         [MaxLength(100)]

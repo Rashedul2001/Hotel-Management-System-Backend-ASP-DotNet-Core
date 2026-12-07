@@ -31,45 +31,17 @@ public class OffersController(
         "image/webp"
     ];
 
-    private async Task CleanupExpiredOffersAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var now = DateTime.UtcNow;
-            var expired = await _context.Offers
-                .Where(o => o.ValidUntil != null && o.ValidUntil < now)
-                .ToListAsync(cancellationToken);
-
-            if (expired.Count > 0)
-            {
-                foreach (var exp in expired)
-                {
-                    if (!string.IsNullOrWhiteSpace(exp.ImagePublicId))
-                    {
-                        try { await _cloudinaryService.DeleteImageAsync(exp.ImagePublicId, cancellationToken); } catch { }
-                    }
-                }
-                _context.Offers.RemoveRange(expired);
-                await _context.SaveChangesAsync(cancellationToken);
-            }
-        }
-        catch
-        {
-            // Ignore background cleanup errors
-        }
-    }
-
     [HttpGet]
     [AllowAnonymous]
     public async Task<ActionResult<List<OfferDto>>> GetActiveOffers(CancellationToken cancellationToken)
     {
-        await CleanupExpiredOffersAsync(cancellationToken);
-
         var now = DateTime.UtcNow;
         var offers = await _context.Offers
             .AsNoTracking()
             .Include(o => o.Room)
-            .Where(o => o.IsActive && (o.ValidUntil == null || o.ValidUntil >= now))
+            .Where(o => o.IsActive &&
+                        (o.StartDate == null || o.StartDate <= now) &&
+                        (o.ValidUntil == null || o.ValidUntil >= now))
             .OrderBy(o => o.Id)
             .Select(o => new OfferDto
             {
@@ -98,8 +70,6 @@ public class OffersController(
     [Authorize(Policy = "AdminOnly")]
     public async Task<ActionResult<List<OfferDto>>> GetAllOffers(CancellationToken cancellationToken)
     {
-        await CleanupExpiredOffersAsync(cancellationToken);
-
         var offers = await _context.Offers
             .AsNoTracking()
             .Include(o => o.Room)
@@ -131,8 +101,6 @@ public class OffersController(
     [AllowAnonymous]
     public async Task<ActionResult<OfferDto>> GetOfferById(int id, CancellationToken cancellationToken)
     {
-        await CleanupExpiredOffersAsync(cancellationToken);
-
         var o = await _context.Offers
             .AsNoTracking()
             .Include(x => x.Room)

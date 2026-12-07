@@ -90,7 +90,7 @@ public class ReviewsController(
         var totalReviews = reviews.Count;
         var averageRating = totalReviews > 0
             ? Math.Round(reviews.Average(r => r.Rating), 1)
-            : (room.AverageRating > 0 ? room.AverageRating : 5.0);
+            : (room.AverageRating > 0 ? room.AverageRating : 0.0);
 
         return Ok(new
         {
@@ -174,9 +174,33 @@ public class ReviewsController(
 
         var userGuid = Guid.TryParse(user.Id, out var g) ? g : Guid.NewGuid();
 
-        // Check if user already reviewed this specific booking if bookingId is provided
+        // Verify booking ownership, room match, and Completed status when bookingId is provided
         if (req.BookingId.HasValue)
         {
+            var booking = await _context.Bookings
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.Id == req.BookingId.Value, cancellationToken);
+
+            if (booking is null)
+            {
+                return NotFound(new { message = "Referenced booking was not found." });
+            }
+
+            if (booking.UserId != user.Id)
+            {
+                return Forbid();
+            }
+
+            if (booking.RoomId != req.RoomId)
+            {
+                return BadRequest(new { message = "The booking does not match the selected room." });
+            }
+
+            if (booking.Status != BookingStatus.Completed)
+            {
+                return BadRequest(new { message = "Reviews can only be submitted after your stay has been completed." });
+            }
+
             var alreadyReviewed = await _context.Reviews
                 .AnyAsync(r => r.BookingId == req.BookingId.Value && r.UserId == userGuid, cancellationToken);
 

@@ -485,19 +485,53 @@ public class TasksController(
             }
             else if (task.LinkedEntityType == "MaintenanceWorkOrder" && Guid.TryParse(task.LinkedEntityId, out var mntId))
             {
-                var order = await _dbContext.MaintenanceWorkOrders.FirstOrDefaultAsync(w => w.Id == mntId, cancellationToken);
+                var order = await _dbContext.MaintenanceWorkOrders
+                    .Include(w => w.Room)
+                    .FirstOrDefaultAsync(w => w.Id == mntId, cancellationToken);
                 if (order != null && order.Status != "Resolved")
                 {
                     order.Status = "Resolved";
                     order.ResolvedAt = DateTime.UtcNow;
+                    if (order.Room != null && order.Room.Status == Common.Constants.Statuses.Maintenance)
+                    {
+                        var otherCritical = await _dbContext.MaintenanceWorkOrders
+                            .AnyAsync(w => w.Id != order.Id && w.RoomId == order.Room.Id &&
+                                           w.Status != "Resolved" && (w.Severity == "Critical" || w.Severity == "High"),
+                                      cancellationToken);
+                        if (!otherCritical)
+                        {
+                            order.Room.Status = Common.Constants.Statuses.Cleaning;
+                            order.Room.UpdatedAt = DateTime.UtcNow;
+                            if (!await _dbContext.HousekeepingTasks.AnyAsync(t => t.RoomId == order.Room.Id && t.Status != "Clean", cancellationToken))
+                            {
+                                _dbContext.HousekeepingTasks.Add(new HousekeepingTask
+                                {
+                                    RoomId = order.Room.Id,
+                                    RoomNumber = order.Room.RoomNumber,
+                                    RoomCategory = order.Room.Category,
+                                    Priority = "Normal",
+                                    Status = "Pending",
+                                    AssignedAttendant = "Housekeeping Staff",
+                                    DueTime = Common.Time.BdTimeHelper.FormatFutureBdTime(TimeSpan.FromHours(2)),
+                                    CreatedAt = DateTime.UtcNow
+                                });
+                            }
+                        }
+                    }
                 }
             }
+        }
+        else
+        {
+            task.CompletedAt = null;
         }
 
         await _dbContext.SaveChangesAsync(cancellationToken);
 
         // Notify assigning manager when staff marks task Done
-        if (canonicalStatus == "Done" && task.AssignedByUserId != caller.UserId)
+        if (canonicalStatus == "Done" &&
+            !string.IsNullOrWhiteSpace(task.AssignedByUserId) &&
+            task.AssignedByUserId != caller.UserId)
         {
             await _notificationDispatcher.DispatchToUserAsync(
                 task.AssignedByUserId,
@@ -544,8 +578,26 @@ public class TasksController(
             return Forbid();
         }
 
+        // Clear back-references on HousekeepingTasks / MaintenanceWorkOrders before removal
+        await _dbContext.HousekeepingTasks
+            .Where(h => h.StaffTaskId == id)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.StaffTaskId, (Guid?)null), cancellationToken);
+        await _dbContext.MaintenanceWorkOrders
+            .Where(w => w.StaffTaskId == id)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.StaffTaskId, (Guid?)null), cancellationToken);
+
+        var title = task.Title;
+        var cat = task.Category;
         _dbContext.StaffTasks.Remove(task);
         await _dbContext.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "DeleteTask",
+            category: cat,
+            entityName: "StaffTask",
+            entityId: id.ToString(),
+            details: $"Deleted staff task '{title}'"
+        );
 
         return Ok(new { message = "Task deleted." });
     }

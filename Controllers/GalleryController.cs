@@ -261,35 +261,51 @@ public class GalleryController(
             image.DisplayOrder = displayOrder.Value;
         }
 
+        string? oldPublicIdToDelete = null;
+
         if (file is not null)
         {
-            if (file.Length > 0 && AllowedImageTypes.Contains(file.ContentType.ToLowerInvariant()))
+            if (file.Length == 0)
             {
-                // Delete existing Cloudinary image if it exists
-                if (!string.IsNullOrWhiteSpace(image.PublicId))
-                {
-                    try
-                    {
-                        await _cloudinaryService.DeleteImageAsync(image.PublicId, cancellationToken);
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine($"[GalleryController] Failed to delete old Cloudinary image: {ex.Message}");
-                    }
-                }
-
-                await using var stream = file.OpenReadStream();
-                var uploadResult = await _cloudinaryService.UploadGalleryImageAsync(stream, file.FileName, cancellationToken);
-                image.ImageUrl = uploadResult.SecureUrl;
-                image.PublicId = uploadResult.PublicId;
+                return BadRequest(new { message = "Uploaded file is empty." });
             }
+
+            if (file.Length > 15 * 1024 * 1024)
+            {
+                return BadRequest(new { message = "File size cannot exceed 15 MB." });
+            }
+
+            if (!AllowedImageTypes.Contains(file.ContentType.ToLowerInvariant()))
+            {
+                return BadRequest(new { message = "Invalid file type. Only JPEG, PNG, and WebP are allowed." });
+            }
+
+            oldPublicIdToDelete = image.PublicId;
+            await using var stream = file.OpenReadStream();
+            var uploadResult = await _cloudinaryService.UploadGalleryImageAsync(stream, file.FileName, cancellationToken);
+            image.ImageUrl = uploadResult.SecureUrl;
+            image.PublicId = uploadResult.PublicId;
         }
         else if (!string.IsNullOrWhiteSpace(imageUrl))
         {
+            oldPublicIdToDelete = image.PublicId;
             image.ImageUrl = imageUrl.Trim();
+            image.PublicId = null;
         }
 
         await _context.SaveChangesAsync(cancellationToken);
+
+        if (!string.IsNullOrWhiteSpace(oldPublicIdToDelete))
+        {
+            try
+            {
+                await _cloudinaryService.DeleteImageAsync(oldPublicIdToDelete, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[GalleryController] Failed to delete old Cloudinary image: {ex.Message}");
+            }
+        }
 
         await _auditService.LogAsync(
             action: "UpdateGalleryImage",

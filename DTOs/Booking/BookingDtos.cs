@@ -30,6 +30,10 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Booking
         public int? Floor { get; set; }
         public string? RoomStatus { get; set; }
         public int? RoomPrice { get; set; }
+        public int? RoomSize { get; set; }
+        public int? RoomBedCount { get; set; }
+        public string? RoomBedType { get; set; }
+        public List<string>? RoomAmenities { get; set; }
         public string? RoomImage { get; set; }
         public DateOnly CheckInDate { get; set; }
         public DateOnly CheckOutDate { get; set; }

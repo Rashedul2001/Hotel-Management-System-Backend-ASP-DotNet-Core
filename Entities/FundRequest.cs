@@ -32,9 +32,8 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         [MaxLength(80)]
         public string? DepartmentName { get; set; }
 
-        [Required]
         [MaxLength(100)]
-        public string RequestedByUserId { get; set; } = string.Empty;
+        public string? RequestedByUserId { get; set; }
         public ApplicationUser? RequestedByUser { get; set; }
 
         [MaxLength(30)]

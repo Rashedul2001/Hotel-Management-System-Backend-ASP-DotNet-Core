@@ -37,7 +37,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var caller = await _pmsAccessService.GetCallerContextAsync(User, ct);
             if (caller is null) return (false, null);
             if (caller.IsAdmin || caller.IsHotelServiceManager) return (true, caller);
-            if (caller.IsStaff && (caller.CanAccessDepartmentScope("Housekeeping") || caller.CanAccessDepartmentScope("HotelService")))
+            if (caller.IsStaff && caller.CanAccessDepartmentScope("Housekeeping"))
             {
                 return (true, caller);
             }
@@ -324,9 +324,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 }
             }
 
-            // Update room status to Cleaning
-            room.Status = Statuses.Cleaning;
-            room.UpdatedAt = DateTime.UtcNow;
+            // Update room status to Cleaning only if currently Available (avoid overwriting Occupied/Maintenance/Blocked)
+            if (string.Equals(room.Status, Statuses.Available, StringComparison.OrdinalIgnoreCase))
+            {
+                room.Status = Statuses.Cleaning;
+                room.UpdatedAt = DateTime.UtcNow;
+            }
 
             var task = new HousekeepingTask
             {
@@ -449,18 +452,38 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             if (task.Room != null)
             {
+                var roomIsProtected =
+                    string.Equals(task.Room.Status, Statuses.Occupied, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(task.Room.Status, Statuses.Maintenance, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(task.Room.Status, Statuses.Blocked, StringComparison.OrdinalIgnoreCase);
+
                 if (nextStatus.Equals("Clean", StringComparison.OrdinalIgnoreCase))
                 {
                     task.CompletedAt = DateTime.UtcNow;
-                    task.Room.Status = Statuses.Available;
-                    task.Room.UpdatedAt = DateTime.UtcNow;
+                    if (!roomIsProtected && string.Equals(task.Room.Status, Statuses.Cleaning, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var hasBlockingMaint = await _context.MaintenanceWorkOrders.AnyAsync(
+                            w => w.RoomId == task.Room.Id &&
+                                 w.Status != "Completed" && w.Status != "Resolved" && w.Status != "Closed" &&
+                                 (w.Severity == "Critical" || w.Severity == "High"),
+                            cancellationToken);
+                        if (!hasBlockingMaint)
+                        {
+                            task.Room.Status = Statuses.Available;
+                            task.Room.UpdatedAt = DateTime.UtcNow;
+                        }
+                    }
                 }
                 else if (nextStatus.Equals("Inspection", StringComparison.OrdinalIgnoreCase) ||
                          nextStatus.Equals("InProgress", StringComparison.OrdinalIgnoreCase) ||
                          nextStatus.Equals("Pending", StringComparison.OrdinalIgnoreCase))
                 {
-                    task.Room.Status = Statuses.Cleaning;
-                    task.Room.UpdatedAt = DateTime.UtcNow;
+                    task.CompletedAt = null;
+                    if (!roomIsProtected && string.Equals(task.Room.Status, Statuses.Available, StringComparison.OrdinalIgnoreCase))
+                    {
+                        task.Room.Status = Statuses.Cleaning;
+                        task.Room.UpdatedAt = DateTime.UtcNow;
+                    }
                 }
             }
 
@@ -592,6 +615,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             [FromBody] InspectTaskDto dto,
             CancellationToken cancellationToken)
         {
+            var (allowed, _) = await EnsureHousekeepingAccessAsync(cancellationToken);
+            if (!allowed) return Forbid();
+
             var task = await _context.HousekeepingTasks
                 .Include(t => t.Room)
                 .FirstOrDefaultAsync(t => t.Id == id, cancellationToken);
@@ -601,21 +627,35 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return NotFound(new { message = "Cleaning task not found." });
             }
 
+            var roomProtected = task.Room != null && (
+                string.Equals(task.Room.Status, Statuses.Occupied, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(task.Room.Status, Statuses.Maintenance, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(task.Room.Status, Statuses.Blocked, StringComparison.OrdinalIgnoreCase));
+
             if (dto.Passed)
             {
                 task.Status = "Clean";
                 task.CompletedAt = DateTime.UtcNow;
-                if (task.Room != null)
+                if (task.Room != null && !roomProtected && string.Equals(task.Room.Status, Statuses.Cleaning, StringComparison.OrdinalIgnoreCase))
                 {
-                    task.Room.Status = Statuses.Available;
-                    task.Room.UpdatedAt = DateTime.UtcNow;
+                    var hasBlockingMaint = await _context.MaintenanceWorkOrders.AnyAsync(
+                        w => w.RoomId == task.Room.Id &&
+                             w.Status != "Completed" && w.Status != "Resolved" && w.Status != "Closed" &&
+                             (w.Severity == "Critical" || w.Severity == "High"),
+                        cancellationToken);
+                    if (!hasBlockingMaint)
+                    {
+                        task.Room.Status = Statuses.Available;
+                        task.Room.UpdatedAt = DateTime.UtcNow;
+                    }
                 }
             }
             else
             {
                 task.Status = "Pending";
+                task.CompletedAt = null;
                 task.Priority = "Urgent"; // Rework required
-                if (task.Room != null)
+                if (task.Room != null && !roomProtected && string.Equals(task.Room.Status, Statuses.Available, StringComparison.OrdinalIgnoreCase))
                 {
                     task.Room.Status = Statuses.Cleaning;
                     task.Room.UpdatedAt = DateTime.UtcNow;
@@ -670,6 +710,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             [Required]
             public string AttendantName { get; set; } = string.Empty;
+
+            public string? UserId { get; set; }
         }
 
         [HttpPost("batch-assign")]
@@ -685,18 +727,54 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return BadRequest(new { message = "No tasks provided for assignment." });
             }
 
+            ApplicationUser? assignee = null;
+            if (!string.IsNullOrWhiteSpace(dto.UserId))
+            {
+                assignee = await _userManager.FindByIdAsync(dto.UserId.Trim());
+            }
+
+            var resolvedName = assignee?.FullName ?? dto.AttendantName.Trim();
+
             var tasks = await _context.HousekeepingTasks
                 .Where(t => dto.TaskIds.Contains(t.Id))
                 .ToListAsync(cancellationToken);
 
+            var linkedStaffTaskIds = tasks
+                .Where(t => t.StaffTaskId.HasValue)
+                .Select(t => t.StaffTaskId!.Value)
+                .Distinct()
+                .ToList();
+
+            var linkedStaffTasks = linkedStaffTaskIds.Count > 0
+                ? await _context.StaffTasks.Where(st => linkedStaffTaskIds.Contains(st.Id)).ToDictionaryAsync(st => st.Id, cancellationToken)
+                : new Dictionary<Guid, StaffTask>();
+
             foreach (var t in tasks)
             {
-                t.AssignedAttendant = dto.AttendantName.Trim();
+                t.AssignedAttendant = resolvedName;
+                if (assignee != null)
+                {
+                    t.AssignedUserId = assignee.Id;
+                }
+
+                if (t.StaffTaskId.HasValue && linkedStaffTasks.TryGetValue(t.StaffTaskId.Value, out var st) && assignee != null)
+                {
+                    st.AssignedToUserId = assignee.Id;
+                    st.UpdatedAt = DateTime.UtcNow;
+                }
             }
 
             await _context.SaveChangesAsync(cancellationToken);
 
-            return Ok(new { message = $"Successfully assigned {tasks.Count} task(s) to {dto.AttendantName}." });
+            await _auditService.LogAsync(
+                action: "BatchAssignHousekeeping",
+                category: "Housekeeping",
+                entityName: "HousekeepingTask",
+                entityId: tasks.FirstOrDefault()?.Id.ToString() ?? string.Empty,
+                details: $"Assigned {tasks.Count} housekeeping task(s) to {resolvedName}"
+            );
+
+            return Ok(new { message = $"Successfully assigned {tasks.Count} task(s) to {resolvedName}." });
         }
 
         // =========================================================================
@@ -894,8 +972,18 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             var item = await _context.LostAndFoundItems.FirstOrDefaultAsync(i => i.Id == id, cancellationToken);
             if (item is null) return NotFound(new { message = "Lost & Found item not found." });
 
+            var itemName = item.ItemName;
             _context.LostAndFoundItems.Remove(item);
             await _context.SaveChangesAsync(cancellationToken);
+
+            await _auditService.LogAsync(
+                action: "DeleteLostAndFound",
+                category: "Housekeeping",
+                entityName: "LostAndFoundItem",
+                entityId: id.ToString(),
+                details: $"Deleted Lost & Found record '{itemName}'"
+            );
+
             return NoContent();
         }
 
@@ -929,13 +1017,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Unauthorized();
             }
 
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var today = DateOnly.FromDateTime(BdTimeHelper.NowBd());
 
-            // Find guest active in-house booking
+            // Find guest active in-house booking (strictly CheckedIn)
             var activeBooking = await _context.Bookings
                 .Include(b => b.Room)
                 .Where(b => b.UserId == user.Id &&
-                            (b.Status == BookingStatus.Confirmed || b.Status == BookingStatus.CheckedIn) &&
+                            b.Status == BookingStatus.CheckedIn &&
                             b.CheckInDate <= today && b.CheckOutDate >= today)
                 .OrderByDescending(b => b.CheckInDate)
                 .FirstOrDefaultAsync(cancellationToken);

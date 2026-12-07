@@ -16,7 +16,7 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         public Guid RoomId { get; set; }
         public Room? Room { get; set; }
 
-        public string UserId { get; set; } = string.Empty; // From IdentityUser
+        public string? UserId { get; set; } // From IdentityUser (nullable to preserve ledger history if user deleted)
         public ApplicationUser? User { get; set; }
 
         public DateOnly CheckInDate { get; set; }  

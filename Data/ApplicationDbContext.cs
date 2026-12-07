@@ -149,7 +149,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                 entity.HasOne(b => b.User)
                     .WithMany()
                     .HasForeignKey(b => b.UserId)
-                    .OnDelete(DeleteBehavior.Cascade);
+                    .OnDelete(DeleteBehavior.SetNull);
 
                 entity.HasOne(b => b.Offer)
                     .WithMany()
@@ -201,7 +201,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                 entity.HasOne(t => t.AssignedByUser)
                     .WithMany()
                     .HasForeignKey(t => t.AssignedByUserId)
-                    .OnDelete(DeleteBehavior.Restrict);
+                    .OnDelete(DeleteBehavior.SetNull);
                 entity.HasIndex(t => t.AssignedToUserId);
                 entity.HasIndex(t => t.Status);
             });
@@ -247,7 +247,7 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                 entity.HasOne(f => f.RequestedByUser)
                     .WithMany()
                     .HasForeignKey(f => f.RequestedByUserId)
-                    .OnDelete(DeleteBehavior.Restrict);
+                    .OnDelete(DeleteBehavior.SetNull);
                 entity.HasIndex(f => f.Status);
             });
 
@@ -269,9 +269,12 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                 entity.HasOne(sp => sp.StaffMember)
                     .WithMany()
                     .HasForeignKey(sp => sp.StaffMemberId)
-                    .OnDelete(DeleteBehavior.Cascade);
+                    .OnDelete(DeleteBehavior.SetNull);
                 entity.HasIndex(sp => sp.PayPeriod);
                 entity.HasIndex(sp => sp.StaffMemberId);
+                entity.HasIndex(sp => new { sp.StaffMemberId, sp.PayPeriod })
+                    .IsUnique()
+                    .HasFilter("\"StaffMemberId\" IS NOT NULL");
             });
 
             builder.Entity<FolioCharge>(entity =>

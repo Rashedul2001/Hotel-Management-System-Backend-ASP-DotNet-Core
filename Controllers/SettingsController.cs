@@ -70,7 +70,7 @@ public class SettingsController(
     }
 
     [HttpPost("hero")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     [Consumes("multipart/form-data")]
     public async Task<IActionResult> UpdateHeroImage(
         [FromForm] IFormFile? file,
@@ -100,25 +100,11 @@ public class SettingsController(
                 return BadRequest(new { message = "Invalid file type. Only JPEG, PNG, and WebP are allowed." });
             }
 
-            // Remove existing image from Cloudinary if it exists
-            var existingPublicId = publicIdSetting?.Value ?? heroImageSetting?.PublicId;
-            if (!string.IsNullOrWhiteSpace(existingPublicId))
-            {
-                try
-                {
-                    await _cloudinaryService.DeleteImageAsync(existingPublicId, cancellationToken);
-                }
-                catch (Exception ex)
-                {
-                    // Log and proceed so old orphaned asset doesn't block upload
-                    Console.WriteLine($"[SettingsController] Failed to delete old hero image: {ex.Message}");
-                }
-            }
-
-            // Upload new hero image to Cloudinary
+            // Upload new hero image to Cloudinary BEFORE removing previous image
             await using var stream = file.OpenReadStream();
             var uploadResult = await _cloudinaryService.UploadHeroImageAsync(stream, file.FileName, cancellationToken);
 
+            var existingPublicId = publicIdSetting?.Value ?? heroImageSetting?.PublicId;
             var now = DateTime.UtcNow;
 
             if (heroImageSetting is null)
@@ -209,7 +195,7 @@ public class SettingsController(
                 category: "SystemSettings",
                 entityName: "SystemSetting",
                 entityId: "HeroImage",
-                details: "Updated hero section image via Cloudinary upload",
+                details: "Updated hero section image via external image URL",
                 newValues: new { ImageUrl = heroImageSetting.Value, PublicId = heroImageSetting.PublicId }
             );
 
@@ -227,7 +213,7 @@ public class SettingsController(
     }
 
     [HttpDelete("hero")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> ResetHeroImage(CancellationToken cancellationToken)
     {
         var heroImageSetting = await _context.SystemSettings
@@ -333,7 +319,7 @@ public class SettingsController(
     }
 
     [HttpPut("hotel-info")]
-    [Authorize(Policy = "StaffAccess")]
+    [Authorize(Policy = "AdminOnly")]
     public async Task<IActionResult> UpdateHotelInfo([FromBody] UpdateHotelInfoRequest req, CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;

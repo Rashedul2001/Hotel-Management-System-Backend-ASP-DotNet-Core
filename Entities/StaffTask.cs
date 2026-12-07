@@ -32,9 +32,8 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
         public string AssignedToUserId { get; set; } = string.Empty;
         public ApplicationUser? AssignedToUser { get; set; }
 
-        [Required]
         [MaxLength(100)]
-        public string AssignedByUserId { get; set; } = string.Empty;
+        public string? AssignedByUserId { get; set; }
         public ApplicationUser? AssignedByUser { get; set; }
 
         [MaxLength(60)]

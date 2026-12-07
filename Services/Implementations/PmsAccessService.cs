@@ -114,7 +114,7 @@ public sealed class PmsAccessService(
             DepartmentScopes.Finance => "Finance",
             DepartmentScopes.Housekeeping => "HotelService",
             DepartmentScopes.Maintenance => "HotelService",
-            _ => "HotelService"
+            _ => "General"
         };
     }
 }
