@@ -329,6 +329,136 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.ToTable("Bookings");
                 });
 
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.ChatConversation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RoleContext")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UserId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("VisitorSessionId")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UpdatedAt");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("VisitorSessionId");
+
+                    b.ToTable("ChatConversations");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.ChatMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("MetadataJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConversationId", "CreatedAt");
+
+                    b.ToTable("ChatMessages");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.ChatPendingAction", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ActionTitle")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ArgumentsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DetailsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ImpactSummary")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IsDestructive")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("OwnerUserId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("OwnerVisitorSessionId")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("ResolvedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ResultMessage")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("ToolName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("ConversationId", "Status");
+
+                    b.ToTable("ChatPendingActions");
+                });
+
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.ClientErrorLog", b =>
                 {
                     b.Property<string>("Id")
@@ -893,6 +1023,63 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("GalleryImages");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.HotelKnowledgeEntry", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("Audience")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("DisplayOrder")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("EntryType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("IsPublished")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Summary")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedByUserId")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Audience");
+
+                    b.HasIndex("EntryType");
+
+                    b.HasIndex("EntryType", "IsPublished", "DisplayOrder");
+
+                    b.ToTable("HotelKnowledgeEntries");
                 });
 
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.HousekeepingTask", b =>
@@ -2301,6 +2488,38 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.ChatConversation", b =>
+                {
+                    b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ApplicationUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.ChatMessage", b =>
+                {
+                    b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ChatConversation", "Conversation")
+                        .WithMany("Messages")
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Conversation");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.ChatPendingAction", b =>
+                {
+                    b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.ChatConversation", "Conversation")
+                        .WithMany("PendingActions")
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Conversation");
+                });
+
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.Department", b =>
                 {
                     b.HasOne("Hotel_Management_System_Backend_dotNet.Entities.StaffMember", "HeadStaff")
@@ -2622,6 +2841,13 @@ namespace Hotel_Management_System_Backend_dotNet.Migrations
                     b.Navigation("FolioCharges");
 
                     b.Navigation("FolioPayments");
+                });
+
+            modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.ChatConversation", b =>
+                {
+                    b.Navigation("Messages");
+
+                    b.Navigation("PendingActions");
                 });
 
             modelBuilder.Entity("Hotel_Management_System_Backend_dotNet.Entities.Department", b =>

@@ -40,6 +40,10 @@ namespace Hotel_Management_System_Backend_dotNet.Data
         public DbSet<FolioCharge> FolioCharges { get; set; }
         public DbSet<FolioPayment> FolioPayments { get; set; }
         public DbSet<LoyaltyTransaction> LoyaltyTransactions { get; set; }
+        public DbSet<HotelKnowledgeEntry> HotelKnowledgeEntries { get; set; }
+        public DbSet<ChatConversation> ChatConversations { get; set; }
+        public DbSet<ChatMessage> ChatMessages { get; set; }
+        public DbSet<ChatPendingAction> ChatPendingActions { get; set; }
 
         protected override void OnModelCreating(ModelBuilder builder)
         {
@@ -311,6 +315,47 @@ namespace Hotel_Management_System_Backend_dotNet.Data
                 entity.HasIndex(lt => lt.UserId);
                 entity.HasIndex(lt => lt.BookingId);
                 entity.HasIndex(lt => lt.CreatedAt);
+            });
+
+            builder.Entity<HotelKnowledgeEntry>(entity =>
+            {
+                entity.HasKey(k => k.Id);
+                entity.HasIndex(k => k.EntryType);
+                entity.HasIndex(k => k.Audience);
+                entity.HasIndex(k => new { k.EntryType, k.IsPublished, k.DisplayOrder });
+            });
+
+            builder.Entity<ChatConversation>(entity =>
+            {
+                entity.HasKey(c => c.Id);
+                entity.HasOne(c => c.User)
+                    .WithMany()
+                    .HasForeignKey(c => c.UserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(c => c.UserId);
+                entity.HasIndex(c => c.VisitorSessionId);
+                entity.HasIndex(c => c.UpdatedAt);
+            });
+
+            builder.Entity<ChatMessage>(entity =>
+            {
+                entity.HasKey(m => m.Id);
+                entity.HasOne(m => m.Conversation)
+                    .WithMany(c => c.Messages)
+                    .HasForeignKey(m => m.ConversationId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(m => new { m.ConversationId, m.CreatedAt });
+            });
+
+            builder.Entity<ChatPendingAction>(entity =>
+            {
+                entity.HasKey(pa => pa.Id);
+                entity.HasOne(pa => pa.Conversation)
+                    .WithMany(c => c.PendingActions)
+                    .HasForeignKey(pa => pa.ConversationId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasIndex(pa => new { pa.ConversationId, pa.Status });
+                entity.HasIndex(pa => pa.ExpiresAt);
             });
         }
 

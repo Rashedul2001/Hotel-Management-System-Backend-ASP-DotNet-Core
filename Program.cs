@@ -7,6 +7,8 @@ using Hotel_Management_System_Backend_dotNet.Data.Seeds;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
 using Hotel_Management_System_Backend_dotNet.Hubs;
+using Hotel_Management_System_Backend_dotNet.Services.AI;
+using Hotel_Management_System_Backend_dotNet.Services.AI.Handlers;
 using Hotel_Management_System_Backend_dotNet.Services.Background;
 using Hotel_Management_System_Backend_dotNet.Services.Implementations;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
@@ -73,6 +75,9 @@ builder.Services.AddScoped<ILoyaltyService, LoyaltyService>();
 builder.Services.Configure<SSLCommerzSettings>(
     builder.Configuration.GetSection("SSLCommerz")
 );
+builder.Services.Configure<Hotel_Management_System_Backend_dotNet.Services.Configuration.GeminiSettings>(
+    builder.Configuration.GetSection("Gemini")
+);
 
 builder.Services.AddHttpClient<ISSLCommerzService, SSLCommerzService>();
 builder.Services.AddHttpClient<IWeatherService, WeatherService>(client =>
@@ -80,6 +85,16 @@ builder.Services.AddHttpClient<IWeatherService, WeatherService>(client =>
     client.Timeout = TimeSpan.FromSeconds(5);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("HotelVeloraPMS/1.0");
 });
+builder.Services.AddHttpClient<IGeminiClient, GeminiClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(45);
+});
+builder.Services.AddScoped<IChatCapabilityResolver, ChatCapabilityResolver>();
+builder.Services.AddScoped<PublicAndGuestToolHandlers>();
+builder.Services.AddScoped<FrontDeskAndBillingToolHandlers>();
+builder.Services.AddScoped<OperationsAndFinanceToolHandlers>();
+builder.Services.AddScoped<IChatToolExecutor, ChatToolExecutor>();
+builder.Services.AddScoped<IAIChatService, AIChatService>();
 builder.Services.AddHostedService<BookingExpirationWorker>();
 builder.Services.AddHostedService<ReviewReminderWorker>();
 builder.Services.AddHostedService<SystemLogWriterWorker>();
@@ -641,6 +656,7 @@ using (var scope = app.Services.CreateScope())
 
     await RoleSeeder.SeedAsync(roleManager, userManager, context);
     await SuperAdminSeeder.SeedAsync(builder.Configuration, userManager, roleManager, context);
+    await KnowledgeBaseSeeder.SeedAsync(context);
 
     if (app.Environment.IsDevelopment())
     {
