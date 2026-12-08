@@ -1,0 +1,408 @@
+using Hotel_Management_System_Backend_dotNet.Common.Time;
+using Hotel_Management_System_Backend_dotNet.Data;
+using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Hubs;
+using Hotel_Management_System_Backend_dotNet.Services.Implementations;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+
+namespace Hotel_Management_System_Backend_dotNet.Controllers;
+
+[Route("api/[controller]")]
+[ApiController]
+[Authorize]
+public class SettingsController(
+    ApplicationDbContext context,
+    ICloudinaryService cloudinaryService,
+    IAuditService auditService,
+    IHotelSettingsService hotelSettingsService,
+    IHubContext<DashboardHub> hubContext) : ControllerBase
+{
+    private readonly ApplicationDbContext _context = context;
+    private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
+    private readonly IAuditService _auditService = auditService;
+    private readonly IHotelSettingsService _hotelSettingsService = hotelSettingsService;
+    private readonly IHubContext<DashboardHub> _hubContext = hubContext;
+
+    private const string DefaultHeroImageUrl =
+        "https://images.unsplash.com/photo-1600607687920-4e2a09cf159d?auto=format&fit=crop&w=2200&q=90";
+
+    private static readonly HashSet<string> AllowedImageTypes =
+    [
+        "image/jpeg",
+        "image/png",
+        "image/webp"
+    ];
+
+    [HttpGet("hero")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetHeroImage(CancellationToken cancellationToken)
+    {
+        var heroImageSetting = await _context.SystemSettings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Key == "HeroImage", cancellationToken);
+
+        var publicIdSetting = await _context.SystemSettings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(s => s.Key == "HeroImagePublicId", cancellationToken);
+
+        if (heroImageSetting is null || string.IsNullOrWhiteSpace(heroImageSetting.Value))
+        {
+            return Ok(new
+            {
+                imageUrl = DefaultHeroImageUrl,
+                publicId = (string?)null,
+                isCustom = false,
+                updatedAt = DateTime.UtcNow
+            });
+        }
+
+        return Ok(new
+        {
+            imageUrl = heroImageSetting.Value,
+            publicId = publicIdSetting?.Value ?? heroImageSetting.PublicId,
+            isCustom = heroImageSetting.Value != DefaultHeroImageUrl,
+            updatedAt = heroImageSetting.UpdatedAt
+        });
+    }
+
+    [HttpPost("hero")]
+    [Authorize(Policy = "AdminOnly")]
+    [Consumes("multipart/form-data")]
+    public async Task<IActionResult> UpdateHeroImage(
+        [FromForm] IFormFile? file,
+        [FromForm] string? imageUrl,
+        CancellationToken cancellationToken)
+    {
+        var heroImageSetting = await _context.SystemSettings
+            .FirstOrDefaultAsync(s => s.Key == "HeroImage", cancellationToken);
+
+        var publicIdSetting = await _context.SystemSettings
+            .FirstOrDefaultAsync(s => s.Key == "HeroImagePublicId", cancellationToken);
+
+        if (file is not null)
+        {
+            if (file.Length == 0)
+            {
+                return BadRequest(new { message = "Selected file is empty." });
+            }
+
+            if (file.Length > 15 * 1024 * 1024)
+            {
+                return BadRequest(new { message = "File size cannot exceed 15 MB." });
+            }
+
+            if (!AllowedImageTypes.Contains(file.ContentType.ToLowerInvariant()))
+            {
+                return BadRequest(new { message = "Invalid file type. Only JPEG, PNG, and WebP are allowed." });
+            }
+
+            // Upload new hero image to Cloudinary BEFORE removing previous image
+            await using var stream = file.OpenReadStream();
+            var uploadResult = await _cloudinaryService.UploadHeroImageAsync(stream, file.FileName, cancellationToken);
+
+            var existingPublicId = publicIdSetting?.Value ?? heroImageSetting?.PublicId;
+            var now = DateTime.UtcNow;
+
+            if (heroImageSetting is null)
+            {
+                heroImageSetting = new SystemSetting
+                {
+                    Key = "HeroImage",
+                    Value = uploadResult.SecureUrl,
+                    PublicId = uploadResult.PublicId,
+                    UpdatedAt = now
+                };
+                _context.SystemSettings.Add(heroImageSetting);
+            }
+            else
+            {
+                heroImageSetting.Value = uploadResult.SecureUrl;
+                heroImageSetting.PublicId = uploadResult.PublicId;
+                heroImageSetting.UpdatedAt = now;
+            }
+
+            if (publicIdSetting is null)
+            {
+                publicIdSetting = new SystemSetting
+                {
+                    Key = "HeroImagePublicId",
+                    Value = uploadResult.PublicId,
+                    UpdatedAt = now
+                };
+                _context.SystemSettings.Add(publicIdSetting);
+            }
+            else
+            {
+                publicIdSetting.Value = uploadResult.PublicId;
+                publicIdSetting.UpdatedAt = now;
+            }
+
+            await _context.SaveChangesAsync(cancellationToken);
+
+            await _auditService.LogAsync(
+                action: "UpdateHeroImage",
+                category: "SystemSettings",
+                entityName: "SystemSetting",
+                entityId: "HeroImage",
+                details: "Updated hero section image via Cloudinary upload",
+                newValues: new { ImageUrl = heroImageSetting.Value, PublicId = heroImageSetting.PublicId }
+            );
+
+            return Ok(new
+            {
+                imageUrl = heroImageSetting.Value,
+                publicId = heroImageSetting.PublicId,
+                isCustom = true,
+                updatedAt = heroImageSetting.UpdatedAt,
+                message = "Hero section image updated and saved to Cloudinary successfully."
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(imageUrl))
+        {
+            var now = DateTime.UtcNow;
+            if (heroImageSetting is null)
+            {
+                heroImageSetting = new SystemSetting
+                {
+                    Key = "HeroImage",
+                    Value = imageUrl.Trim(),
+                    PublicId = null,
+                    UpdatedAt = now
+                };
+                _context.SystemSettings.Add(heroImageSetting);
+            }
+            else
+            {
+                heroImageSetting.Value = imageUrl.Trim();
+                heroImageSetting.PublicId = null;
+                heroImageSetting.UpdatedAt = now;
+            }
+
+            if (publicIdSetting is not null)
+            {
+                _context.SystemSettings.Remove(publicIdSetting);
+            }
+
+            await _context.SaveChangesAsync(cancellationToken);
+
+            await _auditService.LogAsync(
+                action: "UpdateHeroImage",
+                category: "SystemSettings",
+                entityName: "SystemSetting",
+                entityId: "HeroImage",
+                details: "Updated hero section image via external image URL",
+                newValues: new { ImageUrl = heroImageSetting.Value, PublicId = heroImageSetting.PublicId }
+            );
+
+            return Ok(new
+            {
+                imageUrl = heroImageSetting.Value,
+                publicId = (string?)null,
+                isCustom = true,
+                updatedAt = heroImageSetting.UpdatedAt,
+                message = "Hero section image URL updated successfully."
+            });
+        }
+
+        return BadRequest(new { message = "Please provide an image file or URL to update the hero section." });
+    }
+
+    [HttpDelete("hero")]
+    [Authorize(Policy = "AdminOnly")]
+    public async Task<IActionResult> ResetHeroImage(CancellationToken cancellationToken)
+    {
+        var heroImageSetting = await _context.SystemSettings
+            .FirstOrDefaultAsync(s => s.Key == "HeroImage", cancellationToken);
+
+        var publicIdSetting = await _context.SystemSettings
+            .FirstOrDefaultAsync(s => s.Key == "HeroImagePublicId", cancellationToken);
+
+        var existingPublicId = publicIdSetting?.Value ?? heroImageSetting?.PublicId;
+        if (!string.IsNullOrWhiteSpace(existingPublicId))
+        {
+            try
+            {
+                await _cloudinaryService.DeleteImageAsync(existingPublicId, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[SettingsController] Failed to delete hero image from Cloudinary: {ex.Message}");
+            }
+        }
+
+        var now = DateTime.UtcNow;
+        if (heroImageSetting is not null)
+        {
+            heroImageSetting.Value = DefaultHeroImageUrl;
+            heroImageSetting.PublicId = null;
+            heroImageSetting.UpdatedAt = now;
+        }
+
+        if (publicIdSetting is not null)
+        {
+            _context.SystemSettings.Remove(publicIdSetting);
+        }
+
+        await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "ResetHeroImage",
+            category: "SystemSettings",
+            entityName: "SystemSetting",
+            entityId: "HeroImage",
+            details: "Reset hero section image to default template"
+        );
+
+        return Ok(new
+        {
+            imageUrl = DefaultHeroImageUrl,
+            publicId = (string?)null,
+            isCustom = false,
+            updatedAt = now,
+            message = "Hero section image reset to default."
+        });
+    }
+
+    [HttpGet("hotel-info")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetHotelInfo(CancellationToken cancellationToken)
+    {
+        var snapshot = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
+        return Ok(snapshot);
+    }
+
+    public class UpdateHotelInfoRequest
+    {
+        public string? HotelName { get; set; }
+        public string? Tagline { get; set; }
+        public string? Address { get; set; }
+        public string? Phone { get; set; }
+        public string? Email { get; set; }
+        public string? CheckInTime { get; set; }
+        public string? CheckOutTime { get; set; }
+        public string? Currency { get; set; }
+        public string? FrontDeskPhone { get; set; }
+        public string? FrontDeskEmail { get; set; }
+        public string? PrivacyEmail { get; set; }
+        public string? SupportEmail { get; set; }
+        public string? FallbackGuestEmail { get; set; }
+        public string? FallbackGuestPhone { get; set; }
+        public string? FrontDeskHours { get; set; }
+        public string? ConciergeHours { get; set; }
+        public List<DirectDepartmentContactDto>? DirectDepartments { get; set; }
+        public HotelSocialLinksDto? SocialLinks { get; set; }
+    }
+
+    private static string SanitizeSocialUrl(string? rawUrl)
+    {
+        var trimmed = (rawUrl ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(trimmed)) return string.Empty;
+
+        if (!trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = $"https://{trimmed.TrimStart('/')}";
+        }
+
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            return uri.ToString();
+        }
+
+        return string.Empty;
+    }
+
+    [HttpPut("hotel-info")]
+    [Authorize(Policy = "AdminOnly")]
+    public async Task<IActionResult> UpdateHotelInfo([FromBody] UpdateHotelInfoRequest req, CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        async Task SetSetting(string key, string? val)
+        {
+            if (val is null) return;
+            var setting = await _context.SystemSettings.FirstOrDefaultAsync(s => s.Key == key, cancellationToken);
+            if (setting is null)
+            {
+                _context.SystemSettings.Add(new SystemSetting { Key = key, Value = val.Trim(), UpdatedAt = now });
+            }
+            else
+            {
+                setting.Value = val.Trim();
+                setting.UpdatedAt = now;
+            }
+        }
+
+        await SetSetting("Hotel_Name", req.HotelName);
+        await SetSetting("Hotel_Tagline", req.Tagline);
+        await SetSetting("Hotel_Address", req.Address);
+        await SetSetting("Hotel_Phone", req.Phone);
+        await SetSetting("Hotel_Email", req.Email);
+        await SetSetting("Hotel_CheckInTime", req.CheckInTime is null ? null : BdTimeHelper.NormalizeToBdAmPm(req.CheckInTime, "2:00 PM"));
+        await SetSetting("Hotel_CheckOutTime", req.CheckOutTime is null ? null : BdTimeHelper.NormalizeToBdAmPm(req.CheckOutTime, "12:00 PM"));
+        await SetSetting("Hotel_Currency", req.Currency);
+        await SetSetting("Hotel_FrontDeskPhone", req.FrontDeskPhone);
+        await SetSetting("Hotel_FrontDeskEmail", req.FrontDeskEmail);
+        await SetSetting("Hotel_PrivacyEmail", req.PrivacyEmail);
+        await SetSetting("Hotel_SupportEmail", req.SupportEmail);
+        await SetSetting("Hotel_FallbackGuestEmail", req.FallbackGuestEmail);
+        await SetSetting("Hotel_FallbackGuestPhone", req.FallbackGuestPhone);
+        await SetSetting("Hotel_FrontDeskHours", req.FrontDeskHours);
+        await SetSetting("Hotel_ConciergeHours", req.ConciergeHours);
+
+        if (req.DirectDepartments is not null)
+        {
+            var sanitizedDepartments = req.DirectDepartments
+                .Where(d => !string.IsNullOrWhiteSpace(d.Title) || !string.IsNullOrWhiteSpace(d.Phone) || !string.IsNullOrWhiteSpace(d.Email))
+                .Select(d => new DirectDepartmentContactDto
+                {
+                    Title = (d.Title ?? string.Empty).Trim(),
+                    Description = (d.Description ?? string.Empty).Trim(),
+                    Phone = (d.Phone ?? string.Empty).Trim(),
+                    Email = (d.Email ?? string.Empty).Trim()
+                })
+                .ToList();
+
+            var deptJson = System.Text.Json.JsonSerializer.Serialize(sanitizedDepartments, HotelSettingsService.JsonOptions);
+            await SetSetting("Hotel_DirectDepartments", deptJson);
+        }
+
+        if (req.SocialLinks is not null)
+        {
+            var sanitizedSocials = new HotelSocialLinksDto
+            {
+                Instagram = SanitizeSocialUrl(req.SocialLinks.Instagram),
+                Facebook = SanitizeSocialUrl(req.SocialLinks.Facebook),
+                Twitter = SanitizeSocialUrl(req.SocialLinks.Twitter),
+                LinkedIn = SanitizeSocialUrl(req.SocialLinks.LinkedIn),
+                YouTube = SanitizeSocialUrl(req.SocialLinks.YouTube)
+            };
+
+            var socialJson = System.Text.Json.JsonSerializer.Serialize(sanitizedSocials, HotelSettingsService.JsonOptions);
+            await SetSetting("Hotel_SocialLinks", socialJson);
+        }
+
+        await _context.SaveChangesAsync(cancellationToken);
+
+        await _auditService.LogAsync(
+            action: "UpdateHotelInfo",
+            category: "SystemSettings",
+            entityName: "SystemSetting",
+            entityId: "HotelInfo",
+            details: $"Updated hotel settings (Name: {req.HotelName ?? "unchanged"}, Phone: {req.Phone ?? "unchanged"}, Departments: {req.DirectDepartments?.Count.ToString() ?? "unchanged"})"
+        );
+
+        await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync(
+            "DashboardUpdated",
+            new { type = "hotel_settings", timestamp = DateTime.UtcNow },
+            cancellationToken);
+
+        var updatedSnapshot = await _hotelSettingsService.GetHotelSettingsAsync(cancellationToken);
+        return Ok(new { message = "Hotel information updated successfully.", data = updatedSnapshot });
+    }
+}

@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Identity;
 using System.ComponentModel.DataAnnotations;
 
 namespace Hotel_Management_System_Backend_dotNet.Entities
@@ -17,5 +17,12 @@ namespace Hotel_Management_System_Backend_dotNet.Entities
 
         [Required]
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+        [MaxLength(100)]
+        public string? DepartmentId { get; set; }
+
+        public Department? Department { get; set; }
+
+        public UserProfile? Profile { get; set; }
     }
 }

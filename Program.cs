@@ -1,23 +1,49 @@
 using System.Security.Claims;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.Data.Configuration;
+using Hotel_Management_System_Backend_dotNet.Data.Configurations;
 using Hotel_Management_System_Backend_dotNet.Data.MockData;
 using Hotel_Management_System_Backend_dotNet.Data.Seeds;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Hubs;
+using Hotel_Management_System_Backend_dotNet.Services.AI;
+using Hotel_Management_System_Backend_dotNet.Services.AI.Handlers;
+using Hotel_Management_System_Backend_dotNet.Services.Background;
 using Hotel_Management_System_Backend_dotNet.Services.Implementations;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
+using Hotel_Management_System_Backend_dotNet.Services.Logging;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Facebook;
 using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Identity;
+using Hotel_Management_System_Backend_dotNet.Common.Converters;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Serilog;
+
+Log.Logger = new LoggerConfiguration()
+    .MinimumLevel.Information()
+    .MinimumLevel.Override("Microsoft", Serilog.Events.LogEventLevel.Warning)
+    .MinimumLevel.Override("Microsoft.Hosting.Lifetime", Serilog.Events.LogEventLevel.Information)
+    .Enrich.FromLogContext()
+    .WriteTo.Console()
+    .WriteTo.Sink(new PostgresSerilogSink())
+    .CreateLogger();
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Host.UseSerilog();
 
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(options =>
+    {
+        options.JsonSerializerOptions.Converters.Add(new DateOnlyJsonConverter());
+        options.JsonSerializerOptions.Converters.Add(new NullableDateOnlyJsonConverter());
+    });
 builder.Services.AddOpenApi();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddMemoryCache();
+builder.Services.AddSignalR();
 
 var connectionString = builder.Configuration.GetConnectionString("PostgreSql");
 
@@ -28,6 +54,51 @@ builder.Services.Configure<CloudinarySettings>(
 );
 
 builder.Services.AddScoped<ICloudinaryService, CloudinaryService>();
+builder.Services.AddScoped<IDashboardService, DashboardService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
+builder.Services.AddScoped<IHotelSettingsService, HotelSettingsService>();
+
+builder.Services.Configure<SmtpSettings>(
+    builder.Configuration.GetSection("SmtpSettings")
+);
+builder.Services.Configure<SmtpSettings>(
+    builder.Configuration.GetSection("EmailSettings")
+);
+builder.Services.Configure<VapidSettings>(
+    builder.Configuration.GetSection("VapidSettings")
+);
+builder.Services.AddScoped<IEmailService, EmailService>();
+builder.Services.AddScoped<INotificationDispatcher, NotificationDispatcher>();
+builder.Services.AddScoped<IPmsAccessService, PmsAccessService>();
+builder.Services.AddScoped<ILoyaltyService, LoyaltyService>();
+
+builder.Services.Configure<SSLCommerzSettings>(
+    builder.Configuration.GetSection("SSLCommerz")
+);
+builder.Services.Configure<Hotel_Management_System_Backend_dotNet.Services.Configuration.GeminiSettings>(
+    builder.Configuration.GetSection("Gemini")
+);
+
+builder.Services.AddHttpClient<ISSLCommerzService, SSLCommerzService>();
+builder.Services.AddHttpClient<IWeatherService, WeatherService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("HotelVeloraPMS/1.0");
+});
+builder.Services.AddHttpClient<IGeminiClient, GeminiClient>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(45);
+});
+builder.Services.AddScoped<IChatCapabilityResolver, ChatCapabilityResolver>();
+builder.Services.AddScoped<PublicAndGuestToolHandlers>();
+builder.Services.AddScoped<FrontDeskAndBillingToolHandlers>();
+builder.Services.AddScoped<OperationsAndFinanceToolHandlers>();
+builder.Services.AddScoped<IChatToolExecutor, ChatToolExecutor>();
+builder.Services.AddScoped<IAIChatService, AIChatService>();
+builder.Services.AddHostedService<BookingExpirationWorker>();
+builder.Services.AddHostedService<ReviewReminderWorker>();
+builder.Services.AddHostedService<SystemLogWriterWorker>();
+builder.Services.AddHostedService<LogCleanupWorker>();
 
 // ---------------------------------------------------------
 // ASP.NET CORE IDENTITY
@@ -36,7 +107,8 @@ builder.Services.AddScoped<ICloudinaryService, CloudinaryService>();
 builder
     .Services.AddIdentityApiEndpoints<ApplicationUser>()
     .AddRoles<IdentityRole>()
-    .AddEntityFrameworkStores<ApplicationDbContext>();
+    .AddEntityFrameworkStores<ApplicationDbContext>()
+    .AddDefaultTokenProviders();
 
 // ---------------------------------------------------------
 // FRONTEND URL
@@ -482,11 +554,51 @@ builder.Services.ConfigureExternalCookie(options =>
 
 builder
     .Services.AddAuthorizationBuilder()
+    .AddPolicy("SuperAdminOnly", policy => policy.RequireRole(Roles.SuperAdmin))
     .AddPolicy("AdminOnly", policy => policy.RequireRole(Roles.SuperAdmin, Roles.Admin))
-    .AddPolicy(
-        "StaffAccess",
-        policy => policy.RequireRole(Roles.SuperAdmin, Roles.Admin, Roles.Staff)
-    );
+    .AddPolicy("FinanceAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FinanceManager
+    ))
+    .AddPolicy("ManagerAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FrontDeskManager,
+        Roles.HotelServiceManager,
+        Roles.RestaurantManager,
+        Roles.FinanceManager
+    ))
+    .AddPolicy("StaffAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FrontDeskManager,
+        Roles.HotelServiceManager,
+        Roles.RestaurantManager,
+        Roles.FinanceManager,
+        Roles.Staff
+    ))
+    .AddPolicy("FrontDeskAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FrontDeskManager
+    ))
+    .AddPolicy("FrontDeskOperationsAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.FrontDeskManager,
+        Roles.Staff
+    ))
+    .AddPolicy("HotelServiceAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.HotelServiceManager
+    ))
+    .AddPolicy("RestaurantAccess", policy => policy.RequireRole(
+        Roles.SuperAdmin,
+        Roles.Admin,
+        Roles.RestaurantManager
+    ));
 
 // ---------------------------------------------------------
 // API MODEL VALIDATION
@@ -530,22 +642,8 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 //---------------------------------------------------------
-// Seeding the Database
-//---------------------------------------------------------
-if (app.Environment.IsDevelopment())
-{
-	using var scope = app.Services.CreateScope();
-	var services = scope.ServiceProvider;
-	var context = services.GetRequiredService<ApplicationDbContext>();
-	// Ensure the database is created
-	context.Database.EnsureCreated();
-	// Seed mock data
-	await MockDataSeeder.SeedRoomsAsync(context);
-}
-
-
 // ---------------------------------------------------------
-// ROLE SEEDING
+// ROLE & MOCK DATA SEEDING
 // ---------------------------------------------------------
 
 using (var scope = app.Services.CreateScope())
@@ -554,9 +652,16 @@ using (var scope = app.Services.CreateScope())
 
     var roleManager = services.GetRequiredService<RoleManager<IdentityRole>>();
     var userManager = services.GetRequiredService<UserManager<ApplicationUser>>();
+    var context = services.GetRequiredService<ApplicationDbContext>();
 
-    await RoleSeeder.SeedAsync(roleManager);
-    await SuperAdminSeeder.SeedAsync(builder.Configuration, userManager, roleManager);
+    await RoleSeeder.SeedAsync(roleManager, userManager, context);
+    await SuperAdminSeeder.SeedAsync(builder.Configuration, userManager, roleManager, context);
+    await KnowledgeBaseSeeder.SeedAsync(context);
+
+    if (app.Environment.IsDevelopment())
+    {
+        await MockDataSeeder.SeedAllAsync(context, userManager, roleManager);
+    }
 }
 
 // ---------------------------------------------------------
@@ -584,6 +689,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapHub<DashboardHub>("/hubs/dashboard").RequireCors("NextJsFrontend");
 
 app.MapIdentityApi<ApplicationUser>();
 

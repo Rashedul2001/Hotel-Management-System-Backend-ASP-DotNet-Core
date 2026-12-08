@@ -72,6 +72,64 @@ public sealed class CloudinaryService : ICloudinaryService
             cancellationToken);
     }
 
+    public Task<CloudinaryUploadResult> UploadHeroImageAsync(
+        Stream fileStream,
+        string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        var transformation = new Transformation()
+            .Width(2400)
+            .Height(1350)
+            .Crop("fill")
+            .Quality("auto")
+            .FetchFormat("auto");
+
+        return UploadImageAsync(
+            fileStream,
+            fileName,
+            "velora/hero",
+            transformation,
+            cancellationToken);
+    }
+
+    public Task<CloudinaryUploadResult> UploadOfferImageAsync(
+        Stream fileStream,
+        string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        var transformation = new Transformation()
+            .Width(1200)
+            .Height(800)
+            .Crop("fill")
+            .Quality("auto")
+            .FetchFormat("auto");
+
+        return UploadImageAsync(
+            fileStream,
+            fileName,
+            "velora/offers",
+            transformation,
+            cancellationToken);
+    }
+
+    public Task<CloudinaryUploadResult> UploadGalleryImageAsync(
+        Stream fileStream,
+        string fileName,
+        CancellationToken cancellationToken = default)
+    {
+        var transformation = new Transformation()
+            .Width(1920)
+            .Quality("auto")
+            .FetchFormat("auto");
+
+        return UploadImageAsync(
+            fileStream,
+            fileName,
+            "velora/gallery",
+            transformation,
+            cancellationToken);
+    }
+
     public async Task DeleteImageAsync(
         string publicId,
         CancellationToken cancellationToken = default)

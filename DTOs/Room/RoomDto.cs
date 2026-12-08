@@ -1,4 +1,4 @@
-﻿namespace Hotel_Management_System_Backend_dotNet.DTOs.Room
+namespace Hotel_Management_System_Backend_dotNet.DTOs.Room
 {
 
 	public sealed class RoomResponseDto
@@ -9,9 +9,8 @@
 		public string Category { get; set; } 
 		public int Floor { get; set; }
 		public string Status { get; set; }
-		public bool IsAvailable { get; set; }
 		public bool IsFeatured { get; set; }
-		public decimal Price { get; set; }
+		public int Price { get; set; }
 		public int Capacity { get; set; }
 		public int BedCount { get; set; }
 		public string BedType { get; set; }
@@ -37,5 +36,15 @@
 	{
 		public int Id { get; init; }
 		public string Name { get; init; }
+	}
+
+	public sealed class RoomSummaryCountsDto
+	{
+		public int Total { get; set; }
+		public int Available { get; set; }
+		public int Occupied { get; set; }
+		public int Cleaning { get; set; }
+		public int Maintenance { get; set; }
+		public int Blocked { get; set; }
 	}
 }

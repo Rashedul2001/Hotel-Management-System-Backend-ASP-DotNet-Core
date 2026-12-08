@@ -1,7 +1,9 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
+using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Auth;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Facebook;
 using Microsoft.AspNetCore.Authentication.Google;
@@ -9,16 +11,33 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Hotel_Management_System_Backend_dotNet.Controllers
 {
     [Route("api/auth")]
     [ApiController]
-    public class AuthController(UserManager<ApplicationUser> userManager, SignInManager<ApplicationUser> signInManager, IConfiguration configuration) : ControllerBase
+    public class AuthController(
+        UserManager<ApplicationUser> userManager,
+        SignInManager<ApplicationUser> signInManager,
+        ApplicationDbContext dbContext,
+        IAuditService auditService,
+        IConfiguration configuration,
+        IMemoryCache cache,
+        IEmailService emailService,
+        INotificationDispatcher notificationDispatcher,
+        ILogger<AuthController> logger) : ControllerBase
     {
         private readonly UserManager<ApplicationUser> _userManager = userManager;
         private readonly SignInManager<ApplicationUser> _signInManager = signInManager;
+        private readonly ApplicationDbContext _dbContext = dbContext;
+        private readonly IAuditService _auditService = auditService;
         private readonly IConfiguration _configuration = configuration;
+        private readonly IMemoryCache _cache = cache;
+        private readonly IEmailService _emailService = emailService;
+        private readonly ILogger<AuthController> _logger = logger;
+        private readonly INotificationDispatcher _notificationDispatcher = notificationDispatcher;
 
 
         // ---------------------------------------------------------
@@ -103,6 +122,26 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             }
 
+            // Automatically link any prior walk-in/guest bookings created with this email before account registration
+            var normalizedEmail = user.Email?.Trim().ToLowerInvariant();
+            if (!string.IsNullOrWhiteSpace(normalizedEmail))
+            {
+                var orphanWalkInBookings = await _dbContext.Bookings
+                    .Where(b => b.GuestEmail.ToLower() == normalizedEmail &&
+                                b.BookingSource != "Website" &&
+                                b.UserId != user.Id)
+                    .ToListAsync();
+
+                if (orphanWalkInBookings.Count > 0)
+                {
+                    foreach (var ob in orphanWalkInBookings)
+                    {
+                        ob.UserId = user.Id;
+                    }
+                    await _dbContext.SaveChangesAsync();
+                }
+            }
+
             // Automatically log the newly registered user in.
             var signInResult = await _signInManager.PasswordSignInAsync(
                 user,
@@ -118,6 +157,19 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     message = "Account was created, but automatic login failed."
                 });
             }
+
+            await UpdateLastLoginAsync(user.Id);
+
+            await _auditService.LogAsync(
+                action: "Register",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"User '{user.FullName}' registered with email {user.Email}",
+                actorEmail: user.Email,
+                actorName: user.FullName,
+                actorId: user.Id
+            );
 
             return Ok(new
             {
@@ -174,13 +226,77 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 lockoutOnFailure: true
             );
 
+            if (result.RequiresTwoFactor)
+            {
+                var twoFactorCode = Random.Shared.Next(100000, 999999).ToString();
+                var cacheKey = $"login_2fa_{user.Id}";
+                _cache.Set(cacheKey, twoFactorCode, TimeSpan.FromMinutes(10));
+
+                try
+                {
+                    await _emailService.SendVerificationCodeAsync(user.Email!, twoFactorCode);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to send 2FA email via MailKit to {Email}", user.Email);
+                    return StatusCode(500, new
+                    {
+                        message = "Two-factor verification code could not be sent. Please ensure SMTP credentials are configured in appsettings.json."
+                    });
+                }
+
+                await _auditService.LogAsync(
+                    action: "LoginRequires2FA",
+                    category: "Authentication",
+                    entityName: "ApplicationUser",
+                    entityId: user.Id,
+                    details: $"Two-factor challenge issued for user '{user.FullName}'",
+                    actorEmail: user.Email,
+                    actorName: user.FullName,
+                    actorId: user.Id
+                );
+
+                return Ok(new
+                {
+                    requiresTwoFactor = true,
+                    userId = user.Id,
+                    email = user.Email,
+                    maskedEmail = MaskEmail(user.Email),
+                    message = "Two-factor authentication code sent to your email."
+                });
+            }
+
             if (result.Succeeded)
             {
+                await UpdateLastLoginAsync(user.Id);
+
+                await _auditService.LogAsync(
+                    action: "LoginSuccess",
+                    category: "Authentication",
+                    entityName: "ApplicationUser",
+                    entityId: user.Id,
+                    details: $"User '{user.FullName}' logged in successfully",
+                    actorEmail: user.Email,
+                    actorName: user.FullName,
+                    actorId: user.Id
+                );
+
                 return Ok(new
                 {
                     message = "Login successful."
                 });
             }
+
+            await _auditService.LogAsync(
+                action: "LoginFailed",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: user?.Id,
+                details: $"Failed login attempt for email {request.Email} (LockedOut: {result.IsLockedOut}, NotAllowed: {result.IsNotAllowed})",
+                actorEmail: request.Email,
+                actorName: user?.FullName ?? request.Email,
+                actorId: user?.Id
+            );
 
             if (result.IsLockedOut)
             {
@@ -202,6 +318,111 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
             {
                 message = "Invalid email or password."
             });
+        }
+
+        public sealed class TwoFactorLoginRequestDto
+        {
+            public string UserId { get; set; } = string.Empty;
+            public string Code { get; set; } = string.Empty;
+            public bool RememberMe { get; set; }
+        }
+
+        [HttpPost("login-2fa")]
+        public async Task<IActionResult> TwoFactorLogin([FromBody] TwoFactorLoginRequestDto request)
+        {
+            if (request is null || string.IsNullOrWhiteSpace(request.UserId) || string.IsNullOrWhiteSpace(request.Code))
+            {
+                return BadRequest(new { message = "User ID and 6-digit verification code are required." });
+            }
+
+            var user = await _userManager.FindByIdAsync(request.UserId);
+            if (user is null)
+            {
+                return Unauthorized(new { message = "Invalid login session." });
+            }
+
+            var cacheKey = $"login_2fa_{user.Id}";
+            if (!_cache.TryGetValue(cacheKey, out string? expectedCode) || expectedCode != request.Code.Trim())
+            {
+                return BadRequest(new { message = "Invalid or expired two-factor code. Please try again." });
+            }
+
+            // Sign in the user with cookies
+            await _signInManager.SignInAsync(user, isPersistent: request.RememberMe);
+            _cache.Remove(cacheKey);
+
+            await UpdateLastLoginAsync(user.Id);
+
+            await _auditService.LogAsync(
+                action: "Login2FASuccess",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"User '{user.FullName}' completed two-factor sign in",
+                actorEmail: user.Email,
+                actorName: user.FullName,
+                actorId: user.Id
+            );
+
+            return Ok(new
+            {
+                message = "Two-factor sign in successful.",
+                succeeded = true
+            });
+        }
+
+        public sealed class ResendTwoFactorRequestDto
+        {
+            public string UserId { get; set; } = string.Empty;
+        }
+
+        [HttpPost("resend-2fa")]
+        public async Task<IActionResult> ResendTwoFactorCode([FromBody] ResendTwoFactorRequestDto request)
+        {
+            if (request is null || string.IsNullOrWhiteSpace(request.UserId))
+            {
+                return BadRequest(new { message = "User ID is required." });
+            }
+
+            var user = await _userManager.FindByIdAsync(request.UserId);
+            if (user is null)
+            {
+                return Unauthorized(new { message = "Invalid user session." });
+            }
+
+            var twoFactorCode = Random.Shared.Next(100000, 999999).ToString();
+            var cacheKey = $"login_2fa_{user.Id}";
+            _cache.Set(cacheKey, twoFactorCode, TimeSpan.FromMinutes(10));
+
+            try
+            {
+                await _emailService.SendVerificationCodeAsync(user.Email!, twoFactorCode);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to send new 2FA email via MailKit to {Email}", user.Email);
+                return StatusCode(500, new
+                {
+                    message = "Failed to send new verification code. Please check SMTP configuration in appsettings.json."
+                });
+            }
+
+            return Ok(new
+            {
+                success = true,
+                message = "New two-factor verification code sent to your email."
+            });
+        }
+
+        private static string MaskEmail(string? email)
+        {
+            if (string.IsNullOrWhiteSpace(email)) return string.Empty;
+            var parts = email.Split('@');
+            if (parts.Length != 2) return email;
+            var name = parts[0];
+            var domain = parts[1];
+            var maskedName = name.Length <= 2 ? name + "***" : $"{name[0]}***{name[^1]}";
+            return $"{maskedName}@{domain}";
         }
         // ---------------------------------------------------------
         // START EXTERNAL LOGIN
@@ -318,10 +539,21 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
             if (user is not null)
             {
+                var isGoogle = provider.Equals("Google", StringComparison.OrdinalIgnoreCase);
+                var emailMatches = !string.IsNullOrWhiteSpace(email) && string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase);
+                if ((isGoogle || emailMatches) && !user.EmailConfirmed)
+                {
+                    user.EmailConfirmed = true;
+                    await _userManager.UpdateAsync(user);
+                }
+
                 await _signInManager.SignInAsync(
                     user,
                     isPersistent: rememberMe
                 );
+
+                await UpdateLastLoginAsync(user.Id);
+                await LogExternalLoginSuccessAsync(user, provider, "Existing linked external login");
 
                 return RedirectToFrontend();
             }
@@ -410,6 +642,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     profileChanged = true;
                 }
 
+                var isGoogle = provider.Equals("Google", StringComparison.OrdinalIgnoreCase);
+                var emailMatches = !string.IsNullOrWhiteSpace(email) && string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase);
+                if ((isGoogle || emailMatches) && !user.EmailConfirmed)
+                {
+                    user.EmailConfirmed = true;
+                    profileChanged = true;
+                }
+
                 if (profileChanged)
                 {
                     await _userManager.UpdateAsync(user);
@@ -419,6 +659,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                     user,
                     isPersistent: rememberMe
                 );
+
+                await UpdateLastLoginAsync(user.Id);
+                await LogExternalLoginSuccessAsync(user, provider, "Auto-linked and signed in via email match");
 
                 return RedirectToFrontend();
             }
@@ -513,13 +756,42 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 isPersistent: rememberMe
             );
 
+            await UpdateLastLoginAsync(user.Id);
+            await LogExternalLoginSuccessAsync(user, provider, "Created and signed in new Guest account");
+
             return RedirectToFrontend();
         }
 
 
         // ---------------------------------------------------------
-        // GET CURRENT USER
+        // GET CURRENT USER / SILENT SESSION CHECK
         // ---------------------------------------------------------
+
+        [AllowAnonymous]
+        [HttpGet("session")]
+        [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+        public async Task<IActionResult> Session()
+        {
+            if (User.Identity?.IsAuthenticated != true)
+            {
+                return Ok(new { isAuthenticated = false, user = (object?)null });
+            }
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return Ok(new { isAuthenticated = false, user = (object?)null });
+            }
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user is null)
+            {
+                return Ok(new { isAuthenticated = false, user = (object?)null });
+            }
+
+            var userPayload = await BuildAuthUserDtoAsync(user);
+            return Ok(new { isAuthenticated = true, user = userPayload });
+        }
 
         [Authorize]
         [HttpGet("me")]
@@ -545,26 +817,61 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 return Unauthorized();
             }
 
+            var userPayload = await BuildAuthUserDtoAsync(user);
+            return Ok(userPayload);
+        }
+
+        private async Task<object> BuildAuthUserDtoAsync(ApplicationUser user)
+        {
             var roles =
                 await _userManager.GetRolesAsync(user);
 
             var logins =
                 await _userManager.GetLoginsAsync(user);
 
-            return Ok(new
+            var hasPassword =
+                await _userManager.HasPasswordAsync(user);
+
+            var userDept = user.DepartmentId != null
+                ? await _dbContext.Departments
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(d => d.Id == user.DepartmentId)
+                : null;
+
+            var linkedStaff = await _dbContext.StaffMembers
+                .AsNoTracking()
+                .Include(s => s.Department)
+                .Include(s => s.Designation)
+                .FirstOrDefaultAsync(s => s.UserId == user.Id);
+
+            var effectiveDept = userDept ?? linkedStaff?.Department;
+            var deptScope = effectiveDept != null
+                ? Entities.Authorization.DepartmentScopes.Normalize(
+                    !string.IsNullOrWhiteSpace(effectiveDept.ScopeKey) ? effectiveDept.ScopeKey : effectiveDept.Name)
+                : null;
+
+            return new
             {
                 id = user.Id,
                 fullName = user.FullName,
                 email = user.Email,
                 profilePictureUrl =
                     user.ProfilePictureUrl,
+                hasPassword,
                 roles,
+                departmentId = effectiveDept?.Id,
+                department = effectiveDept?.Name,
+                departmentCode = effectiveDept?.Code,
+                departmentScope = deptScope,
+                staffId = linkedStaff?.Id,
+                staffCode = linkedStaff?.StaffCode,
+                designationTitle = linkedStaff?.Designation?.Title,
                 providers =
                     logins
                         .Select(login => login.LoginProvider)
                         .Distinct()
                         .ToArray()
-            });
+            };
         }
 
 
@@ -575,11 +882,149 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
         [HttpPost("logout")]
         public async Task<IActionResult> Logout()
         {
+            var userEmail = User.FindFirstValue(ClaimTypes.Email) ?? User.Identity?.Name;
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+
             await _signInManager.SignOutAsync();
+
+            await _auditService.LogAsync(
+                action: "Logout",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: userId,
+                details: $"User logged out",
+                actorEmail: userEmail,
+                actorId: userId
+            );
 
             return Ok(new
             {
                 message = "Logout successful."
+            });
+        }
+
+
+        // ---------------------------------------------------------
+        // CHANGE OR SET PASSWORD
+        //
+        // If the user registered or logged in via an external provider
+        // and does not have a local password yet, we use AddPasswordAsync
+        // (no current password needed for the first change).
+        // Otherwise, we verify the current password with ChangePasswordAsync.
+        // ---------------------------------------------------------
+        [Authorize]
+        [HttpPost("change-password")]
+        public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordRequestDto request)
+        {
+            if (request is null || string.IsNullOrWhiteSpace(request.NewPassword))
+            {
+                return BadRequest(new
+                {
+                    message = "New password is required."
+                });
+            }
+
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return Unauthorized();
+            }
+
+            var user = await _userManager.FindByIdAsync(userId);
+            if (user is null)
+            {
+                return Unauthorized();
+            }
+
+            var hasPassword = await _userManager.HasPasswordAsync(user);
+            IdentityResult result;
+
+            if (!hasPassword)
+            {
+                // Social login user creating their first password
+                result = await _userManager.AddPasswordAsync(user, request.NewPassword);
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(request.CurrentPassword))
+                {
+                    return BadRequest(new
+                    {
+                        message = "Current password is required."
+                    });
+                }
+
+                result = await _userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
+            }
+
+            if (!result.Succeeded)
+            {
+                return BadRequest(new
+                {
+                    message = hasPassword ? "Failed to change password." : "Failed to create password.",
+                    errors = result.Errors.Select(e => e.Description)
+                });
+            }
+
+            // Update LastPasswordChange in UserProfile
+            var profile = await _dbContext.UserProfiles.FirstOrDefaultAsync(p => p.UserId == user.Id);
+            if (profile is not null)
+            {
+                profile.LastPasswordChange = DateTime.UtcNow;
+                profile.UpdatedAt = DateTime.UtcNow;
+                await _dbContext.SaveChangesAsync();
+            }
+
+            await _auditService.LogAsync(
+                action: hasPassword ? "ChangePassword" : "SetInitialPassword",
+                category: "Security",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"User '{user.FullName}' ({user.Email}) updated their account password",
+                actorEmail: user.Email,
+                actorName: user.FullName,
+                actorId: user.Id
+            );
+
+            if (!string.IsNullOrWhiteSpace(user.Email))
+            {
+                try
+                {
+                    await _emailService.SendSecurityAlertAsync(
+                        user.Email,
+                        new SecurityAlertEmailPayload(
+                            RecipientName: user.FullName,
+                            AlertType: SecurityAlertType.PasswordChanged,
+                            Details: hasPassword
+                                ? "Your Hotel Velora account password was changed from your profile security settings."
+                                : "An account password was created for your Hotel Velora profile.",
+                            OccurredAtUtc: DateTime.UtcNow,
+                            ActionUrl: $"{GetFrontendBaseUrl()}/profile"
+                        ));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to send password change security alert email to {Email}", user.Email);
+                }
+            }
+
+            await _notificationDispatcher.DispatchToUserAsync(
+                user.Id,
+                new NotificationDispatchRequest(
+                    Title: "Security Alert: Password Updated",
+                    Message: hasPassword
+                        ? "Your account password was just changed."
+                        : "A login password was added to your account.",
+                    Type: "warning",
+                    Link: "/profile"
+                ),
+                NotificationCategory.SecurityAlerts,
+                saveToDatabase: true);
+
+            return Ok(new
+            {
+                message = hasPassword ? "Password changed successfully." : "Password created successfully.",
+                hasPassword = true
             });
         }
 
@@ -679,6 +1124,52 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
                 ?? "http://localhost:3000";
 
             return baseUrl.TrimEnd('/');
+        }
+
+        private async Task LogExternalLoginSuccessAsync(
+            ApplicationUser user,
+            string provider,
+            string contextNote)
+        {
+            await _auditService.LogAsync(
+                action: "ExternalLoginSuccess",
+                category: "Authentication",
+                entityName: "ApplicationUser",
+                entityId: user.Id,
+                details: $"User '{user.FullName}' signed in with {provider} ({contextNote})",
+                actorEmail: user.Email,
+                actorName: user.FullName,
+                actorId: user.Id
+            );
+        }
+
+        private async Task UpdateLastLoginAsync(string userId)
+        {
+            try
+            {
+                var profile = await _dbContext.UserProfiles.FirstOrDefaultAsync(p => p.UserId == userId);
+                if (profile is null)
+                {
+                    profile = new UserProfile
+                    {
+                        UserId = userId,
+                        LastLoginAt = DateTime.UtcNow,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    _dbContext.UserProfiles.Add(profile);
+                }
+                else
+                {
+                    profile.LastLoginAt = DateTime.UtcNow;
+                    profile.UpdatedAt = DateTime.UtcNow;
+                }
+                await _dbContext.SaveChangesAsync();
+            }
+            catch
+            {
+                // Never fail user authentication if profile audit timestamp update encounters an issue
+            }
         }
     }
 }

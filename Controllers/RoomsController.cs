@@ -1,10 +1,15 @@
+using System.ComponentModel.DataAnnotations;
+using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Time;
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Room;
 using Hotel_Management_System_Backend_dotNet.Entities;
 using Hotel_Management_System_Backend_dotNet.Entities.Authorization;
+using Hotel_Management_System_Backend_dotNet.Hubs;
 using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 
 namespace Hotel_Management_System_Backend_dotNet.Controllers
@@ -14,12 +19,17 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 	[Authorize]
 	public class RoomsController(
 		ApplicationDbContext context,
-		ICloudinaryService cloudinaryService) : ControllerBase
+		ICloudinaryService cloudinaryService,
+		IAuditService auditService,
+		IHubContext<DashboardHub> hubContext) : ControllerBase
 	{
 		private readonly ApplicationDbContext _context = context;
 		private readonly ICloudinaryService _cloudinaryService = cloudinaryService;
+		private readonly IAuditService _auditService = auditService;
+		private readonly IHubContext<DashboardHub> _hubContext = hubContext;
 
 		private const long MaxRoomImageSize = 10 * 1024 * 1024;
+		private const int MaxRoomImages = 3;
 
 		private static readonly HashSet<string> AllowedImageTypes =
 		[
@@ -41,6 +51,28 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				})
 				.ToListAsync();
 			return Ok(amenities);
+		}
+
+		[HttpGet("categories")]
+		[AllowAnonymous]
+		public async Task<ActionResult<List<string>>> GetCategories(CancellationToken cancellationToken)
+		{
+			var roomTypeNames = await _context.RoomTypes
+				.AsNoTracking()
+				.OrderBy(rt => rt.BasePrice)
+				.Select(rt => rt.Name)
+				.ToListAsync(cancellationToken);
+
+			if (roomTypeNames.Count == 0)
+			{
+				roomTypeNames = await _context.Rooms
+					.AsNoTracking()
+					.Select(r => r.Category)
+					.Distinct()
+					.ToListAsync(cancellationToken);
+			}
+
+			return Ok(roomTypeNames);
 		}
 
 		[HttpPost("amenities")]
@@ -78,9 +110,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 		[HttpGet]
 		[AllowAnonymous]
 		public async Task<ActionResult<object>> GetRooms(
-	[FromQuery] RoomQueryParameters parameters)
+			[FromQuery] RoomQueryParameters parameters,
+			CancellationToken cancellationToken = default)
 		{
-			var isAdmin = User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin);
+			var isPmsCaller = User.Identity?.IsAuthenticated == true &&
+			                  Roles.PmsRoles.Any(r => User.IsInRole(r));
+			var isAdmin = (User.Identity?.IsAuthenticated == true && (User.IsInRole(Roles.Admin) || User.IsInRole(Roles.SuperAdmin))) ||
+			              (isPmsCaller && parameters.IncludeAll == true);
 
 			var query = _context.Rooms
 				.AsNoTracking()
@@ -97,7 +133,6 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					room.Name.ToLower().Contains(searchTerm) ||
 					room.Description.ToLower().Contains(searchTerm) ||
 					(isAdmin && hasRoomNumber && room.RoomNumber == roomNumber));
-			//TODO: Don't know why here isAdmin is false although i'm using the superAdmin Account but it works fine in postman
 			}
 
 
@@ -108,17 +143,60 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					room.Category == parameters.Category);
 			}
 
-			if (!string.IsNullOrWhiteSpace(parameters.Status))
+			if (isAdmin && !string.IsNullOrWhiteSpace(parameters.Status) && !string.Equals(parameters.Status, "All", StringComparison.OrdinalIgnoreCase))
 			{
 				query = query.Where(room =>
 					room.Status == parameters.Status);
 			}
-			// Only show rooms available for the requested dates.
-			if (parameters.CheckInDate.HasValue &&
-				parameters.CheckOutDate.HasValue)
+			else			{
+				// Public requests exclude rooms that have Maintenance or Blocked status
+				query = query.Where(room =>
+					room.Status != Statuses.Maintenance && room.Status != Statuses.Blocked);
+			}
+
+			// Format validation when date strings were provided
+			if (!string.IsNullOrWhiteSpace(parameters.CheckInDate) && !parameters.ParsedCheckInDate.HasValue)
 			{
-				var checkIn = parameters.CheckInDate.Value;
-				var checkOut = parameters.CheckOutDate.Value;
+				return BadRequest(new { message = "Invalid Check-in date format. Expected dd/MM/yyyy." });
+			}
+
+			if (!string.IsNullOrWhiteSpace(parameters.CheckOutDate) && !parameters.ParsedCheckOutDate.HasValue)
+			{
+				return BadRequest(new { message = "Invalid Check-out date format. Expected dd/MM/yyyy." });
+			}
+
+			// Date validation & filtering (Bangladesh Time BST)
+			var today = DateOnly.FromDateTime(BdTimeHelper.NowBd());
+			if (parameters.ParsedCheckInDate.HasValue)
+			{
+				if (parameters.ParsedCheckInDate.Value < today)
+				{
+					return BadRequest(new { message = "Check-in date cannot be in the past." });
+				}
+
+				if (parameters.ParsedCheckOutDate.HasValue && parameters.ParsedCheckOutDate.Value <= parameters.ParsedCheckInDate.Value)
+				{
+					return BadRequest(new { message = "Check-out date must be after check-in date." });
+				}
+			}
+			else if (parameters.ParsedCheckOutDate.HasValue)
+			{
+				if (parameters.ParsedCheckOutDate.Value <= today)
+				{
+					return BadRequest(new { message = "Check-out date must be in the future." });
+				}
+			}
+
+			// Only show rooms available for the requested dates.
+			// Rooms with no bookings or non-overlapping bookings will be included.
+			if (parameters.ParsedCheckInDate.HasValue || parameters.ParsedCheckOutDate.HasValue)
+			{
+				var checkIn = parameters.ParsedCheckInDate ?? today;
+				var checkOut = parameters.ParsedCheckOutDate ?? checkIn.AddDays(1);
+				if (checkOut <= checkIn)
+				{
+					checkOut = checkIn.AddDays(1);
+				}
 				var now = DateTime.UtcNow;
 
 				query = query.Where(room =>
@@ -127,6 +205,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						checkOut > booking.CheckInDate &&
 						(
 							booking.Status == BookingStatus.Confirmed ||
+							booking.Status == BookingStatus.CheckedIn ||
 							(
 								booking.Status == BookingStatus.PendingPayment &&
 								booking.PaymentExpiresAt > now
@@ -151,6 +230,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			{
 				query = query.Where(room =>
 					room.Capacity >= parameters.MinCapacity.Value);
+			}
+
+			if (parameters.IsFeatured.HasValue)
+			{
+				query = query.Where(room =>
+					room.IsFeatured == parameters.IsFeatured.Value);
 			}
 
 			var amenityIds = ParseAmenityIds(parameters.AmenityIds);
@@ -215,8 +300,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						Category = room.Category,
 						Floor = room.Floor,
 						Status = room.Status,
-						IsAvailable = room.IsAvailable,
-						Price = room.Price,
+						IsFeatured = room.IsFeatured,
+						Price = (int)room.Price,
 						Capacity = room.Capacity,
 						BedCount = room.BedCount,
 						BedType = room.BedType,
@@ -253,7 +338,9 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						Id = room.Id,
 						Name = room.Name,
 						Category = room.Category,
-						Price = room.Price,
+						Status = room.Status,
+						IsFeatured = room.IsFeatured,
+						Price = (int)room.Price,
 						Capacity = room.Capacity,
 						BedCount = room.BedCount,
 						BedType = room.BedType,
@@ -279,6 +366,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					})
 					.ToListAsync();
 
+			var summaryCounts = await GetGlobalSummaryCountsAsync(cancellationToken);
+
 			return Ok(new
 			{
 				totalRooms = totalRecords,
@@ -286,7 +375,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				pageSize,
 				totalPages = (int)Math.Ceiling(
 					totalRecords / (double)pageSize),
-				rooms
+				rooms,
+				summaryCounts
 			});
 		}
 
@@ -312,8 +402,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				Category = room.Category,
 				Floor = room.Floor,
 				Status = room.Status,
-				IsAvailable = room.IsAvailable,
-				Price = room.Price,
+				IsFeatured = room.IsFeatured,
+				Price = (int)room.Price,
 				Capacity = room.Capacity,
 				BedCount = room.BedCount,
 				BedType = room.BedType,
@@ -343,13 +433,170 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			return Ok(roomResponse);
 		}
 
+		[HttpGet("{id:guid}/availability")]
+		[AllowAnonymous]
+		public async Task<IActionResult> CheckRoomAvailability(
+			Guid id,
+			[FromQuery] DateTime? checkInDate,
+			[FromQuery] DateTime? checkOutDate,
+			CancellationToken cancellationToken)
+		{
+			var room = await _context.Rooms
+				.Include(r => r.Images)
+				.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+
+			if (room == null)
+			{
+				return NotFound(new { message = "Room not found." });
+			}
+
+			if (!checkInDate.HasValue || !checkOutDate.HasValue)
+			{
+				return BadRequest(new { message = "Both check-in and check-out dates are required." });
+			}
+
+			var checkIn = DateOnly.FromDateTime(checkInDate.Value);
+			var checkOut = DateOnly.FromDateTime(checkOutDate.Value);
+
+			if (checkOut <= checkIn)
+			{
+				return BadRequest(new { message = "Check-out date must be after check-in date." });
+			}
+
+			var now = DateTime.UtcNow;
+
+			var isAvailableStatus = room.Status == Statuses.Available || (room.Status != Statuses.Maintenance && room.Status != Statuses.Blocked);
+
+			var hasConflict = await _context.Bookings.AnyAsync(b =>
+				b.RoomId == id &&
+				checkIn < b.CheckOutDate &&
+				checkOut > b.CheckInDate &&
+				(
+					b.Status == BookingStatus.Confirmed ||
+					b.Status == BookingStatus.CheckedIn ||
+					(b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > now)
+				), cancellationToken);
+
+			if (isAvailableStatus && !hasConflict)
+			{
+				return Ok(new
+				{
+					isAvailable = true,
+					message = "Room is available for the selected dates."
+				});
+			}
+
+			// Room is not available - find 3 or 4 alternative available rooms of same category or room type
+			var conflictingRoomIds = await _context.Bookings
+				.Where(b =>
+					checkIn < b.CheckOutDate &&
+					checkOut > b.CheckInDate &&
+					(
+						b.Status == BookingStatus.Confirmed ||
+						b.Status == BookingStatus.CheckedIn ||
+						(b.Status == BookingStatus.PendingPayment && b.PaymentExpiresAt > now)
+					))
+				.Select(b => b.RoomId)
+				.Distinct()
+				.ToListAsync(cancellationToken);
+
+			var alternativesQuery = _context.Rooms
+				.Include(r => r.Images)
+				.Include(r => r.Amenities)
+				.Where(r => r.Id != id &&
+							r.Status != Statuses.Maintenance &&
+							r.Status != Statuses.Blocked &&
+							!conflictingRoomIds.Contains(r.Id));
+
+			var alternatives = await alternativesQuery
+				.Where(r => r.Category == room.Category)
+				.OrderByDescending(r => r.AverageRating)
+				.Take(4)
+				.Select(r => new RoomResponseDto
+				{
+					Id = r.Id,
+					Name = r.Name,
+					Category = r.Category,
+					Status = r.Status,
+					IsFeatured = r.IsFeatured,
+					Price = (int)r.Price,
+					Capacity = r.Capacity,
+					BedCount = r.BedCount,
+					BedType = r.BedType,
+					Size = r.Size,
+					Description = r.Description,
+					AverageRating = r.AverageRating,
+					TotalReviews = r.TotalReviews,
+					Images = r.Images.Select(i => new RoomImageDto { Id = i.Id, ImageUrl = i.ImageUrl, PublicId = i.PublicId }).ToList(),
+					Amenities = r.Amenities.Select(a => new AmenityDto { Id = a.Id, Name = a.Name }).ToList()
+				})
+				.ToListAsync(cancellationToken);
+
+			if (alternatives.Count < 3)
+			{
+				var existingAltIds = alternatives.Select(a => a.Id).ToList();
+				var more = await alternativesQuery
+					.Where(r => !existingAltIds.Contains(r.Id))
+					.OrderByDescending(r => r.AverageRating)
+					.Take(4 - alternatives.Count)
+					.Select(r => new RoomResponseDto
+					{
+						Id = r.Id,
+						Name = r.Name,
+						Category = r.Category,
+						Status = r.Status,
+						IsFeatured = r.IsFeatured,
+						Price = (int)r.Price,
+						Capacity = r.Capacity,
+						BedCount = r.BedCount,
+						BedType = r.BedType,
+						Size = r.Size,
+						Description = r.Description,
+						AverageRating = r.AverageRating,
+						TotalReviews = r.TotalReviews,
+						Images = r.Images.Select(i => new RoomImageDto { Id = i.Id, ImageUrl = i.ImageUrl, PublicId = i.PublicId }).ToList(),
+						Amenities = r.Amenities.Select(a => new AmenityDto { Id = a.Id, Name = a.Name }).ToList()
+					})
+					.ToListAsync(cancellationToken);
+
+				alternatives.AddRange(more);
+			}
+
+			return Ok(new
+			{
+				isAvailable = false,
+				message = $"'{room.Name}' is not available between {checkIn:dd MMM yyyy} and {checkOut:dd MMM yyyy}. We recommend adjusting your dates or reserving one of these delightful rooms in the same category:",
+				alternativeRooms = alternatives
+			});
+		}
+
+		[HttpGet("summary-counts")]
+		[Authorize(Policy = "StaffAccess")]
+		public async Task<ActionResult<RoomSummaryCountsDto>> GetSummaryCounts(CancellationToken cancellationToken)
+		{
+			var counts = await GetGlobalSummaryCountsAsync(cancellationToken);
+			return Ok(counts);
+		}
+
 		[HttpPost]
 		[Authorize(Policy = "AdminOnly")]
 		[Consumes("multipart/form-data")]
 		public async Task<ActionResult<RoomResponseDto>> CreateRoom(
-			[FromForm] CreateOrupdateRoomDto dto,
+			[FromForm] CreateOrUpdateRoomDto dto,
 			CancellationToken cancellationToken)
 		{
+			if (dto.Price <= 0)
+			{
+				return BadRequest(new { message = "Price must be a positive whole number in BDT." });
+			}
+
+			var canonicalStatus = Statuses.AllStatuses.FirstOrDefault(s =>
+				string.Equals(s, dto.Status?.Trim(), StringComparison.OrdinalIgnoreCase));
+			if (canonicalStatus is null)
+			{
+				return BadRequest(new { message = $"Invalid room status '{dto.Status}'. Allowed: {string.Join(", ", Statuses.AllStatuses)}." });
+			}
+
 			if (await _context.Rooms.AnyAsync(r => r.RoomNumber == dto.RoomNumber, cancellationToken))
 			{
 				return Conflict(new { message = "Room number already exists." });
@@ -365,6 +612,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				var foundIds = amenities.Select(a => a.Id).ToHashSet();
 				var missingIds = amenityIds.Where(id => !foundIds.Contains(id)).ToList();
 				return BadRequest(new { message = "Some amenities were not found.", missingAmenityIds = missingIds });
+			}
+
+			if (dto.Images.Count > MaxRoomImages)
+			{
+				return BadRequest(new { message = $"You can upload up to {MaxRoomImages} photos per room." });
 			}
 
 			var uploadedImages = new List<CloudinaryUploadResult>();
@@ -405,8 +657,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					Name = dto.Name.Trim(),
 					Category = dto.Category.Trim(),
 					Floor = dto.Floor,
-					Status = dto.Status.Trim(),
-					IsAvailable = dto.IsAvailable,
+					Status = canonicalStatus,
+					IsFeatured = dto.IsFeatured,
 					Price = dto.Price,
 					Capacity = dto.Capacity,
 					BedCount = dto.BedCount,
@@ -441,8 +693,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						Category = r.Category,
 						Floor = r.Floor,
 						Status = r.Status,
-						IsAvailable = r.IsAvailable,
-						Price = r.Price,
+						IsFeatured = r.IsFeatured,
+						Price = (int)r.Price,
 						Capacity = r.Capacity,
 						BedCount = r.BedCount,
 						BedType = r.BedType,
@@ -469,6 +721,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 							.ToList()
 					})
 					.FirstAsync(cancellationToken);
+
+				await _auditService.LogAsync(
+					action: "CreateRoom",
+					category: "Rooms",
+					entityName: "Room",
+					entityId: room.Id.ToString(),
+					details: $"Created room #{room.RoomNumber} ({room.Name}) in category '{room.Category}' at ৳{room.Price:N0}/night",
+					newValues: new { room.RoomNumber, room.Name, room.Category, room.Price, room.Status }
+				);
 
 				return CreatedAtAction(nameof(GetRoomById), new { id = room.Id }, response);
 			}
@@ -506,7 +767,7 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 		[Consumes("multipart/form-data")]
 		public async Task<ActionResult<RoomResponseDto>> UpdateRoom(
 			Guid id,
-			[FromForm] CreateOrupdateRoomDto dto,
+			[FromForm] CreateOrUpdateRoomDto dto,
 			CancellationToken cancellationToken)
 		{
 			var room = await _context.Rooms
@@ -519,9 +780,28 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return NotFound(new { message = "Room not found." });
 			}
 
+			if (dto.Price <= 0)
+			{
+				return BadRequest(new { message = "Price must be a positive whole number in BDT." });
+			}
+
+			var canonicalStatus = Statuses.AllStatuses.FirstOrDefault(s =>
+				string.Equals(s, dto.Status?.Trim(), StringComparison.OrdinalIgnoreCase));
+			if (canonicalStatus is null)
+			{
+				return BadRequest(new { message = $"Invalid room status '{dto.Status}'. Allowed: {string.Join(", ", Statuses.AllStatuses)}." });
+			}
+
 			if (await _context.Rooms.AnyAsync(r => r.Id != id && r.RoomNumber == dto.RoomNumber, cancellationToken))
 			{
 				return Conflict(new { message = "Room number already exists." });
+			}
+
+			var canonicalUpdateStatus = Statuses.AllStatuses.FirstOrDefault(s =>
+				string.Equals(s, dto.Status?.Trim(), StringComparison.OrdinalIgnoreCase));
+			if (canonicalUpdateStatus is null)
+			{
+				return BadRequest(new { message = $"Invalid room status '{dto.Status}'. Allowed: {string.Join(", ", Statuses.AllStatuses)}." });
 			}
 
 			var amenityIds = dto.AmenityIds.Distinct().ToList();
@@ -545,6 +825,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return BadRequest(new { message = "Some room images were not found.", missingImageIds = invalidImageIds });
 			}
 
+			if (retainedImageIds.Count + dto.Images.Count > MaxRoomImages)
+			{
+				return BadRequest(new { message = $"A room can have at most {MaxRoomImages} photos." });
+			}
+
 			foreach (var file in dto.Images)
 			{
 				if (file is null || file.Length == 0)
@@ -561,6 +846,11 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				{
 					return BadRequest(new { message = "Only JPEG, PNG, and WebP images are allowed." });
 				}
+			}
+
+			if (retainedImageIds.Count + dto.Images.Count > MaxRoomImages)
+			{
+				return BadRequest(new { message = $"A room can have at most {MaxRoomImages} photos." });
 			}
 
 			var uploadedImages = new List<CloudinaryUploadResult>();
@@ -581,14 +871,13 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				var imagesToRemove = room.Images
 					.Where(image => !retainedImageIds.Contains(image.Id))
 					.ToList();
+				var removedPublicIds = imagesToRemove
+					.Where(img => !string.IsNullOrWhiteSpace(img.PublicId))
+					.Select(img => img.PublicId!)
+					.ToList();
 
 				foreach (var image in imagesToRemove)
 				{
-					if (!string.IsNullOrWhiteSpace(image.PublicId))
-					{
-						await _cloudinaryService.DeleteImageAsync(image.PublicId, cancellationToken);
-					}
-
 					_context.RoomImages.Remove(image);
 				}
 
@@ -605,8 +894,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				room.Name = dto.Name.Trim();
 				room.Category = dto.Category.Trim();
 				room.Floor = dto.Floor;
-				room.Status = dto.Status.Trim();
-				room.IsAvailable = dto.IsAvailable;
+				room.Status = canonicalUpdateStatus;
+				room.IsFeatured = dto.IsFeatured;
 				room.Price = dto.Price;
 				room.Capacity = dto.Capacity;
 				room.BedCount = dto.BedCount;
@@ -623,6 +912,16 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
 				await _context.SaveChangesAsync(cancellationToken);
 
+				// Delete replaced Cloudinary assets only AFTER DB save succeeds
+				foreach (var pid in removedPublicIds)
+				{
+					try
+					{
+						await _cloudinaryService.DeleteImageAsync(pid, cancellationToken);
+					}
+					catch { }
+				}
+
 				var response = await _context.Rooms
 					.AsNoTracking()
 					.Include(r => r.Images)
@@ -636,8 +935,8 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 						Category = r.Category,
 						Floor = r.Floor,
 						Status = r.Status,
-						IsAvailable = r.IsAvailable,
-						Price = r.Price,
+						IsFeatured = r.IsFeatured,
+						Price = (int)r.Price,
 						Capacity = r.Capacity,
 						BedCount = r.BedCount,
 						BedType = r.BedType,
@@ -665,6 +964,15 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 					})
 					.FirstAsync(cancellationToken);
 
+				await _auditService.LogAsync(
+					action: "UpdateRoom",
+					category: "Rooms",
+					entityName: "Room",
+					entityId: room.Id.ToString(),
+					details: $"Updated room #{room.RoomNumber} ({room.Name})",
+					newValues: new { room.RoomNumber, room.Name, room.Category, room.Price, room.Status }
+				);
+
 				return Ok(response);
 			}
 			catch
@@ -672,6 +980,246 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				await CleanupUploadedImagesAsync(uploadedImages, cancellationToken);
 				throw;
 			}
+		}
+
+		public class UpdateRoomStatusRequest
+		{
+			[Required]
+			public string Status { get; set; } = string.Empty;
+		}
+
+		[HttpPatch("{id:guid}/status")]
+		[HttpPut("{id:guid}/status")]
+		[Authorize(Policy = "AdminOnly")]
+		public async Task<ActionResult<RoomResponseDto>> UpdateRoomStatus(
+			Guid id,
+			[FromBody] UpdateRoomStatusRequest dto,
+			CancellationToken cancellationToken)
+		{
+			if (string.IsNullOrWhiteSpace(dto.Status) || !Statuses.AllStatuses.Contains(dto.Status.Trim(), StringComparer.OrdinalIgnoreCase))
+			{
+				return BadRequest(new { message = $"Invalid room status. Allowed values are: {string.Join(", ", Statuses.AllStatuses)}" });
+			}
+
+			var room = await _context.Rooms
+				.Include(r => r.Amenities)
+				.Include(r => r.Images)
+				.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+
+			if (room is null)
+			{
+				return NotFound(new { message = "Room not found." });
+			}
+
+			var oldStatus = room.Status;
+			room.Status = dto.Status.Trim();
+			room.UpdatedAt = DateTime.UtcNow;
+
+			await _context.SaveChangesAsync(cancellationToken);
+
+			await _auditService.LogAsync(
+				action: "UpdateRoomStatus",
+				category: "Rooms",
+				entityName: "Room",
+				entityId: room.Id.ToString(),
+				details: $"Updated room #{room.RoomNumber} status from '{oldStatus}' to '{room.Status}'",
+				oldValues: new { Status = oldStatus },
+				newValues: new { Status = room.Status }
+			);
+
+			await _hubContext.Clients.Group(DashboardHub.GroupName).SendAsync(
+				"DashboardUpdated",
+				new { type = "room_status", roomId = room.Id, roomNumber = room.RoomNumber, newStatus = room.Status },
+				cancellationToken);
+
+			return Ok(new RoomResponseDto
+			{
+				Id = room.Id,
+				RoomNumber = room.RoomNumber,
+				Name = room.Name,
+				Category = room.Category,
+				Floor = room.Floor,
+				Status = room.Status,
+				IsFeatured = room.IsFeatured,
+				Price = room.Price,
+				Capacity = room.Capacity,
+				BedCount = room.BedCount,
+				BedType = room.BedType,
+				Size = room.Size,
+				Description = room.Description,
+				CreatedAt = room.CreatedAt,
+				UpdatedAt = room.UpdatedAt,
+				AverageRating = room.AverageRating,
+				TotalReviews = room.TotalReviews,
+				Images = room.Images
+					.Select(image => new RoomImageDto
+					{
+						Id = image.Id,
+						ImageUrl = image.ImageUrl,
+						PublicId = image.PublicId
+					})
+					.ToList(),
+				Amenities = room.Amenities
+					.Select(amenity => new AmenityDto
+					{
+						Id = amenity.Id,
+						Name = amenity.Name
+					})
+					.ToList()
+			});
+		}
+
+		public class UpdateRoomFeaturedRequest
+		{
+			public bool? IsFeatured { get; set; }
+		}
+
+		[HttpPatch("{id:guid}/featured")]
+		[HttpPut("{id:guid}/featured")]
+		[Authorize(Policy = "AdminOnly")]
+		public async Task<ActionResult<RoomResponseDto>> UpdateRoomFeatured(
+			Guid id,
+			[FromBody] UpdateRoomFeaturedRequest? dto,
+			CancellationToken cancellationToken)
+		{
+			var room = await _context.Rooms
+				.Include(r => r.Amenities)
+				.Include(r => r.Images)
+				.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+
+			if (room is null)
+			{
+				return NotFound(new { message = "Room not found." });
+			}
+
+			var wasFeatured = room.IsFeatured;
+			room.IsFeatured = dto?.IsFeatured ?? !room.IsFeatured;
+			room.UpdatedAt = DateTime.UtcNow;
+
+			await _context.SaveChangesAsync(cancellationToken);
+
+			await _auditService.LogAsync(
+				action: "UpdateRoomFeatured",
+				category: "Rooms",
+				entityName: "Room",
+				entityId: room.Id.ToString(),
+				details: $"{(room.IsFeatured ? "Added" : "Removed")} room #{room.RoomNumber} to/from featured rooms",
+				oldValues: new { IsFeatured = wasFeatured },
+				newValues: new { IsFeatured = room.IsFeatured }
+			);
+
+			return Ok(new RoomResponseDto
+			{
+				Id = room.Id,
+				RoomNumber = room.RoomNumber,
+				Name = room.Name,
+				Category = room.Category,
+				Floor = room.Floor,
+				Status = room.Status,
+				IsFeatured = room.IsFeatured,
+				Price = room.Price,
+				Capacity = room.Capacity,
+				BedCount = room.BedCount,
+				BedType = room.BedType,
+				Size = room.Size,
+				Description = room.Description,
+				CreatedAt = room.CreatedAt,
+				UpdatedAt = room.UpdatedAt,
+				AverageRating = room.AverageRating,
+				TotalReviews = room.TotalReviews,
+				Images = room.Images
+					.Select(image => new RoomImageDto
+					{
+						Id = image.Id,
+						ImageUrl = image.ImageUrl,
+						PublicId = image.PublicId
+					})
+					.ToList(),
+				Amenities = room.Amenities
+					.Select(amenity => new AmenityDto
+					{
+						Id = amenity.Id,
+						Name = amenity.Name
+					})
+					.ToList()
+			});
+		}
+
+		public class UpdateRoomPriceRequest
+		{
+			[Range(100, 50000)]
+			public int Price { get; set; }
+		}
+
+		[HttpPatch("{id:guid}/price")]
+		[HttpPut("{id:guid}/price")]
+		[Authorize(Policy = "AdminOnly")]
+		public async Task<ActionResult<RoomResponseDto>> UpdateRoomPrice(
+			Guid id,
+			[FromBody] UpdateRoomPriceRequest dto,
+			CancellationToken cancellationToken)
+		{
+			var room = await _context.Rooms
+				.Include(r => r.Amenities)
+				.Include(r => r.Images)
+				.FirstOrDefaultAsync(r => r.Id == id, cancellationToken);
+
+			if (room is null)
+			{
+				return NotFound(new { message = "Room not found." });
+			}
+
+			var oldPrice = room.Price;
+			room.Price = dto.Price;
+			room.UpdatedAt = DateTime.UtcNow;
+
+			await _context.SaveChangesAsync(cancellationToken);
+
+			await _auditService.LogAsync(
+				action: "UpdateRoomPrice",
+				category: "Rooms",
+				entityName: "Room",
+				entityId: room.Id.ToString(),
+				details: $"Updated room #{room.RoomNumber} price from ৳{oldPrice:N0} to ৳{room.Price:N0}",
+				oldValues: new { Price = oldPrice },
+				newValues: new { Price = room.Price }
+			);
+
+			return Ok(new RoomResponseDto
+			{
+				Id = room.Id,
+				RoomNumber = room.RoomNumber,
+				Name = room.Name,
+				Category = room.Category,
+				Floor = room.Floor,
+				Status = room.Status,
+				IsFeatured = room.IsFeatured,
+				Price = room.Price,
+				Capacity = room.Capacity,
+				BedCount = room.BedCount,
+				BedType = room.BedType,
+				Size = room.Size,
+				Description = room.Description,
+				CreatedAt = room.CreatedAt,
+				UpdatedAt = room.UpdatedAt,
+				AverageRating = room.AverageRating,
+				TotalReviews = room.TotalReviews,
+				Images = room.Images
+					.Select(image => new RoomImageDto
+					{
+						Id = image.Id,
+						ImageUrl = image.ImageUrl,
+						PublicId = image.PublicId
+					})
+					.ToList(),
+				Amenities = room.Amenities
+					.Select(amenity => new AmenityDto
+					{
+						Id = amenity.Id,
+						Name = amenity.Name
+					})
+					.ToList()
+			});
 		}
 
 		[HttpDelete("{id:guid}")]
@@ -693,18 +1241,31 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return Conflict(new { message = "Room cannot be deleted because it has booking history." });
 			}
 
-			foreach (var image in room.Images)
-			{
-				if (string.IsNullOrWhiteSpace(image.PublicId))
-				{
-					continue;
-				}
-
-				await _cloudinaryService.DeleteImageAsync(image.PublicId, cancellationToken);
-			}
+			var publicIdsToDelete = room.Images
+				.Where(i => !string.IsNullOrWhiteSpace(i.PublicId))
+				.Select(i => i.PublicId!)
+				.ToList();
 
 			_context.Rooms.Remove(room);
 			await _context.SaveChangesAsync(cancellationToken);
+
+			foreach (var publicId in publicIdsToDelete)
+			{
+				try
+				{
+					await _cloudinaryService.DeleteImageAsync(publicId, cancellationToken);
+				}
+				catch { }
+			}
+
+			await _auditService.LogAsync(
+				action: "DeleteRoom",
+				category: "Rooms",
+				entityName: "Room",
+				entityId: room.Id.ToString(),
+				details: $"Deleted room #{room.RoomNumber} ({room.Name})",
+				oldValues: new { room.RoomNumber, room.Name, room.Category, room.Price }
+			);
 
 			return NoContent();
 		}
@@ -762,6 +1323,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				return NotFound(new { message = "Room not found." });
 			}
 
+			var currentImageCount = await _context.RoomImages.CountAsync(i => i.RoomId == roomId, cancellationToken);
+			if (currentImageCount >= MaxRoomImages)
+			{
+				return BadRequest(new { message = $"A room can have at most {MaxRoomImages} photos." });
+			}
+
 			await using var stream = file.OpenReadStream();
 			var uploadResult = await _cloudinaryService.UploadRoomImageAsync(stream, file.FileName, cancellationToken);
 
@@ -774,6 +1341,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 
 			_context.RoomImages.Add(image);
 			await _context.SaveChangesAsync(cancellationToken);
+
+			await _auditService.LogAsync(
+				action: "AddRoomImage",
+				category: "Rooms",
+				entityName: "RoomImage",
+				entityId: image.Id.ToString(),
+				details: $"Added image for room #{room.RoomNumber}"
+			);
 
 			return CreatedAtAction(nameof(GetRoomImages), new { roomId }, new RoomImageDto
 			{
@@ -802,6 +1377,14 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 			_context.RoomImages.Remove(image);
 			await _context.SaveChangesAsync(cancellationToken);
 
+			await _auditService.LogAsync(
+				action: "DeleteRoomImage",
+				category: "Rooms",
+				entityName: "RoomImage",
+				entityId: image.Id.ToString(),
+				details: $"Deleted image #{imageId} for room {roomId}"
+			);
+
 			return NoContent();
 		}
 
@@ -823,6 +1406,36 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers
 				.Where(x => x.isValid)
 				.Select(x => x.parsedId)
 				.Distinct()];
+		}
+
+		private async Task<RoomSummaryCountsDto> GetGlobalSummaryCountsAsync(CancellationToken cancellationToken)
+		{
+			var statusCounts = await _context.Rooms
+				.GroupBy(r => r.Status)
+				.Select(g => new { Status = g.Key, Count = g.Count() })
+				.ToListAsync(cancellationToken);
+
+			var countsDict = statusCounts.ToDictionary(
+				x => x.Status ?? "",
+				x => x.Count,
+				StringComparer.OrdinalIgnoreCase);
+
+			var total = await _context.Rooms.CountAsync(cancellationToken);
+			var available = countsDict.GetValueOrDefault(Statuses.Available, 0);
+			var occupied = countsDict.GetValueOrDefault(Statuses.Occupied, 0);
+			var cleaning = countsDict.GetValueOrDefault(Statuses.Cleaning, 0);
+			var maintenance = countsDict.GetValueOrDefault(Statuses.Maintenance, 0);
+			var blocked = countsDict.GetValueOrDefault(Statuses.Blocked, 0);
+
+			return new RoomSummaryCountsDto
+			{
+				Total = total,
+				Available = available,
+				Occupied = occupied,
+				Cleaning = cleaning,
+				Maintenance = maintenance,
+				Blocked = blocked
+			};
 		}
 
 	}

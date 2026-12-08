@@ -1,9 +1,9 @@
-﻿using Hotel_Management_System_Backend_dotNet.Common.Constants;
+using Hotel_Management_System_Backend_dotNet.Common.Constants;
 using System.ComponentModel.DataAnnotations;
 
 namespace Hotel_Management_System_Backend_dotNet.DTOs.Room
 {
-    public sealed class CreateOrupdateRoomDto
+    public sealed class CreateOrUpdateRoomDto
     {
         [Range(1, int.MaxValue)]
         public int RoomNumber { get; set; }
@@ -21,12 +21,13 @@ namespace Hotel_Management_System_Backend_dotNet.DTOs.Room
 
         [Required]
         [StringLength(50)]
-        public  string Status { get; set; } = string.Empty;
+        public string Status { get; set; } = string.Empty;
 
-        public bool IsAvailable { get; set; } = true;
+        public bool IsFeatured { get; set; } = false;
 
-        [Range(typeof(decimal), "0.01", "1000000")]
-        public decimal Price { get; set; }
+        [Required(ErrorMessage = "Price is required.")]
+        [Range(100, 50000, ErrorMessage = "Price must be a positive whole number between 100 and 50,000 BDT.")]
+        public int Price { get; set; }
 
         [Range(1, 20)]
         public int Capacity { get; set; }

@@ -1,6 +1,7 @@
 using Hotel_Management_System_Backend_dotNet.Data;
 using Hotel_Management_System_Backend_dotNet.DTOs.Room;
 using Hotel_Management_System_Backend_dotNet.Entities;
+using Hotel_Management_System_Backend_dotNet.Services.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,9 +11,12 @@ namespace Hotel_Management_System_Backend_dotNet.Controllers;
 [Route("api/[controller]")]
 [ApiController]
 [Authorize]
-public class AmenitiesController(ApplicationDbContext context) : ControllerBase
+public class AmenitiesController(
+    ApplicationDbContext context,
+    IAuditService auditService) : ControllerBase
 {
 	private readonly ApplicationDbContext _context = context;
+	private readonly IAuditService _auditService = auditService;
 
 	[HttpGet]
 	[AllowAnonymous]
@@ -72,6 +76,15 @@ public class AmenitiesController(ApplicationDbContext context) : ControllerBase
 		_context.Amenities.Add(amenity);
 		await _context.SaveChangesAsync();
 
+		await _auditService.LogAsync(
+			action: "CreateAmenity",
+			category: "Rooms",
+			entityName: "Amenity",
+			entityId: amenity.Id.ToString(),
+			details: $"Created amenity '{amenity.Name}'",
+			newValues: new { amenity.Name }
+		);
+
 		return CreatedAtAction(nameof(GetAmenityById), new { id = amenity.Id }, new AmenityDto
 		{
 			Id = amenity.Id,
@@ -96,8 +109,19 @@ public class AmenitiesController(ApplicationDbContext context) : ControllerBase
 			return Conflict(new { message = "Amenity already exists." });
 		}
 
+		var oldName = amenity.Name;
 		amenity.Name = normalizedName;
 		await _context.SaveChangesAsync();
+
+		await _auditService.LogAsync(
+			action: "UpdateAmenity",
+			category: "Rooms",
+			entityName: "Amenity",
+			entityId: id.ToString(),
+			details: $"Updated amenity from '{oldName}' to '{amenity.Name}'",
+			oldValues: new { Name = oldName },
+			newValues: new { Name = amenity.Name }
+		);
 
 		return Ok(new AmenityDto
 		{
@@ -126,6 +150,15 @@ public class AmenitiesController(ApplicationDbContext context) : ControllerBase
 
 		_context.Amenities.Remove(amenity);
 		await _context.SaveChangesAsync();
+
+		await _auditService.LogAsync(
+			action: "DeleteAmenity",
+			category: "Rooms",
+			entityName: "Amenity",
+			entityId: id.ToString(),
+			details: $"Deleted amenity '{amenity.Name}'",
+			oldValues: new { Name = amenity.Name }
+		);
 
 		return NoContent();
 	}
